@@ -22,9 +22,16 @@ import {
   polishToEnglish,
   translateText,
 } from '../../../utils/gemini';
-import { canSpeak, speakText, stopSpeaking } from '../../../utils/speech';
+import {
+  canSpeak,
+  speakWithOptions,
+  stopSpeaking,
+  subscribeSpeechState,
+  type SpeechSnapshot,
+} from '../../../utils/speech';
 import {
   LANGUAGE_LABELS,
+  type AppSettings,
   type LanguageOption,
   type PolishTone,
   type ReplyIntent,
@@ -34,10 +41,11 @@ import {
 } from '../../../utils/types';
 import { CopyButton } from './CopyButton';
 import { SkeletonCard } from './SkeletonCard';
+import { VoiceMicButton } from './VoiceMicButton';
 
 interface PolisherTabProps {
   hasApiKey: boolean;
-  defaultLanguage: LanguageOption;
+  settings: AppSettings;
   prefillText: string | null;
   history: StudioHistoryItem[];
   onConsumePrefill: () => void;
@@ -131,9 +139,11 @@ const TRANSLATE_EXAMPLES: ReadonlyArray<{
 
 const ALL_LANGS: LanguageOption[] = ['English', 'Sinhala', 'Singlish'];
 
+const STUDIO_SPEECH_ID = 'studio-result-voice';
+
 export const PolisherTab: React.FC<PolisherTabProps> = ({
   hasApiKey,
-  defaultLanguage,
+  settings,
   prefillText,
   history,
   onConsumePrefill,
@@ -144,13 +154,20 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
 }) => {
   const [mode, setMode] = useState<StudioMode>('translate');
   const [input, setInput] = useState('');
+  const [interimText, setInterimText] = useState('');
   const [output, setOutput] = useState('');
   const [outputMeta, setOutputMeta] = useState('');
   const [outputLang, setOutputLang] = useState<LanguageOption>('Sinhala');
   const [errorMsg, setErrorMsg] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [speech, setSpeech] = useState<SpeechSnapshot>({
+    status: 'idle',
+    activeId: null,
+    label: '',
+    rate: 1.0,
+    voiceLabel: '',
+  });
 
   // Translate state
   const [fromLang, setFromLang] = useState<LanguageOption | 'Auto'>('Auto');
@@ -163,13 +180,17 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
   // Smart Reply state
   const [replyIntent, setReplyIntent] = useState<ReplyIntent>('Accept / Agree');
   const [replyNote, setReplyNote] = useState('');
-  const [replyLang, setReplyLang] = useState<LanguageOption>(defaultLanguage);
+  const [replyLang, setReplyLang] = useState<LanguageOption>(settings.language);
 
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setReplyLang(defaultLanguage);
-  }, [defaultLanguage]);
+    return subscribeSpeechState(setSpeech);
+  }, []);
+
+  useEffect(() => {
+    setReplyLang(settings.language);
+  }, [settings.language]);
 
   useEffect(() => {
     if (prefillText) {
@@ -181,11 +202,9 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     }
   }, [onConsumePrefill, prefillText]);
 
-  useEffect(() => {
-    return () => stopSpeaking();
-  }, []);
-
   const wordCount = input.trim() ? input.trim().split(/\s+/).length : 0;
+  const isSpeakingOutput =
+    speech.activeId === STUDIO_SPEECH_ID && speech.status !== 'idle';
 
   const handleSwapLanguages = () => {
     const nextFrom: LanguageOption | 'Auto' = toLang;
@@ -200,16 +219,16 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     setToLang(nextTo);
 
     if (output) {
-      const prevOutput = output;
-      setInput(prevOutput);
+      setInput(output);
       setOutput('');
       setOutputMeta('');
     }
   };
 
-  const handleRun = async () => {
-    const sourceText = input.trim();
-    if (!sourceText || isLoading) return;
+  const executeRefine = async (
+    task: () => Promise<{ text: string; meta: string; lang: LanguageOption }>,
+  ) => {
+    if (isLoading) return;
     if (!hasApiKey) {
       onNotify('error', 'Please add your Gemini API key in Settings first.');
       onGoToSettings();
@@ -221,48 +240,12 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     abortRef.current = controller;
 
     stopSpeaking();
-    setIsSpeaking(false);
     setIsLoading(true);
     setErrorMsg('');
-    setOutput('');
 
     try {
-      let result = '';
-      let meta = '';
-      let lang: LanguageOption = 'English';
-
-      if (mode === 'translate') {
-        result = await translateText({
-          input: sourceText,
-          from: fromLang,
-          to: toLang,
-          style: transStyle,
-          signal: controller.signal,
-        });
-        meta = `${fromLang === 'Auto' ? 'Auto' : fromLang} → ${LANGUAGE_LABELS[toLang]} • ${transStyle}`;
-        lang = toLang;
-      } else if (mode === 'polish') {
-        result = await polishToEnglish({
-          input: sourceText,
-          tone,
-          signal: controller.signal,
-        });
-        meta = `Polished • ${tone}`;
-        lang = 'English';
-      } else {
-        result = await generateSmartReply({
-          incomingMessage: sourceText,
-          intent: replyIntent,
-          customNote: replyNote,
-          tone,
-          language: replyLang,
-          signal: controller.signal,
-        });
-        meta = `Reply • ${replyIntent} • ${replyLang}`;
-        lang = replyLang;
-      }
-
-      setOutput(result);
+      const { text, meta, lang } = await task();
+      setOutput(text);
       setOutputMeta(meta);
       setOutputLang(lang);
 
@@ -270,10 +253,22 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         mode,
         meta,
-        input: sourceText,
-        output: result,
+        input: input.trim() || output,
+        output: text,
         timestamp: Date.now(),
       });
+
+      if (settings.autoSpeak) {
+        void speakWithOptions({
+          id: STUDIO_SPEECH_ID,
+          text,
+          language: lang,
+          preferredVoiceName: settings.voiceName,
+          rate: settings.speechRate,
+          label: 'Studio Result',
+          onFallbackWarning: (w) => onNotify('info', w),
+        });
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const message =
@@ -287,22 +282,121 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     }
   };
 
+  const handleRun = () => {
+    const sourceText = input.trim();
+    if (!sourceText) return;
+    setOutput('');
+
+    void executeRefine(async () => {
+      const signal = abortRef.current?.signal;
+      if (mode === 'translate') {
+        const text = await translateText({
+          input: sourceText,
+          from: fromLang,
+          to: toLang,
+          style: transStyle,
+          signal,
+        });
+        return {
+          text,
+          meta: `${fromLang === 'Auto' ? 'Auto' : fromLang} → ${LANGUAGE_LABELS[toLang]} • ${transStyle}`,
+          lang: toLang,
+        };
+      }
+      if (mode === 'polish') {
+        const text = await polishToEnglish({
+          input: sourceText,
+          tone,
+          signal,
+        });
+        return { text, meta: `Polished • ${tone}`, lang: 'English' };
+      }
+      const text = await generateSmartReply({
+        incomingMessage: sourceText,
+        intent: replyIntent,
+        customNote: replyNote,
+        tone,
+        language: replyLang,
+        signal,
+      });
+      return {
+        text,
+        meta: `Reply • ${replyIntent} • ${replyLang}`,
+        lang: replyLang,
+      };
+    });
+  };
+
+  const handleQuickRefine = (
+    kind: 'shorter' | 'formal' | 'casual' | 'sinhala' | 'singlish',
+  ) => {
+    if (!output.trim()) return;
+    const baseText = output.trim();
+
+    void executeRefine(async () => {
+      const signal = abortRef.current?.signal;
+      if (kind === 'sinhala') {
+        const text = await translateText({
+          input: baseText,
+          from: 'Auto',
+          to: 'Sinhala',
+          style: 'Natural',
+          signal,
+        });
+        return { text, meta: 'Refined → සිංහල', lang: 'Sinhala' };
+      }
+      if (kind === 'singlish') {
+        const text = await translateText({
+          input: baseText,
+          from: 'Auto',
+          to: 'Singlish',
+          style: 'Natural',
+          signal,
+        });
+        return { text, meta: 'Refined → Singlish', lang: 'Singlish' };
+      }
+      const refinedTone: PolishTone =
+        kind === 'shorter'
+          ? 'Short & Punchy'
+          : kind === 'formal'
+            ? 'Formal Email'
+            : 'Friendly/Casual';
+      const text = await polishToEnglish({
+        input: baseText,
+        tone: refinedTone,
+        signal,
+      });
+      return {
+        text,
+        meta: `Refined • ${refinedTone}`,
+        lang: 'English',
+      };
+    });
+  };
+
   const handleToggleSpeak = () => {
     if (!output) return;
-    if (isSpeaking) {
+    if (isSpeakingOutput) {
       stopSpeaking();
-      setIsSpeaking(false);
       return;
     }
-    const ok = speakText(output, outputLang, () => setIsSpeaking(false));
-    if (ok) setIsSpeaking(true);
-    else onNotify('info', 'Text-to-speech is not available on this device.');
+    void speakWithOptions({
+      id: STUDIO_SPEECH_ID,
+      text: output,
+      language: outputLang,
+      preferredVoiceName: settings.voiceName,
+      rate: settings.speechRate,
+      label: 'Studio Result',
+      onFallbackWarning: (w) => onNotify('info', w),
+    }).then((ok) => {
+      if (!ok) onNotify('info', 'Text-to-speech is not available on this device.');
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      void handleRun();
+      handleRun();
     }
   };
 
@@ -363,7 +457,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         })}
       </div>
 
-      {/* Mode-specific controls above input */}
+      {/* Translate Controls */}
       {mode === 'translate' && (
         <div className="glass-card space-y-2 rounded-xl p-2.5 animate-fade-up">
           <div className="flex items-center gap-1.5">
@@ -451,7 +545,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         </div>
       )}
 
-      {/* Main Input */}
+      {/* Main Input with Voice Dictation */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <label
@@ -464,10 +558,23 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
                 ? 'Your Draft (Singlish / Sinhala / Rough EN)'
                 : 'Message You Received'}
           </label>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <span className="text-[10px] tabular-nums text-slate-500">
               {wordCount}w • {input.length}c
             </span>
+            <VoiceMicButton
+              size="sm"
+              language={
+                mode === 'translate' && fromLang === 'Sinhala'
+                  ? 'si-LK'
+                  : settings.micLanguage
+              }
+              onTranscript={(text) =>
+                setInput((prev) => (prev ? `${prev} ${text}` : text))
+              }
+              onInterim={setInterimText}
+              onError={(msg) => onNotify('error', msg)}
+            />
             {input && (
               <button
                 type="button"
@@ -479,11 +586,16 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
                 className="inline-flex items-center gap-0.5 text-[10.5px] text-slate-400 transition-colors hover:text-rose-300"
               >
                 <X className="h-3 w-3" />
-                <span>Clear</span>
               </button>
             )}
           </div>
         </div>
+
+        {interimText && (
+          <div className="truncate rounded-lg border border-rose-400/25 bg-rose-500/10 px-2.5 py-1 text-[11px] italic text-rose-200 animate-fade-up">
+            Listening: {interimText}...
+          </div>
+        )}
 
         <textarea
           id="studio-input"
@@ -493,7 +605,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
           onKeyDown={handleKeyDown}
           placeholder={
             mode === 'translate'
-              ? 'Type or paste English, Sinhala (සිංහල), or Singlish...'
+              ? 'Type, paste, or dictate English, Sinhala (සිංහල), or Singlish...'
               : mode === 'polish'
                 ? "Type in Singlish, Sinhala, or rough English (e.g., 'machan mata heta enna wenne na podi wadak watuna')..."
                 : 'Paste the email, WhatsApp, or Slack message you want to reply to...'
@@ -599,7 +711,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         </div>
       )}
 
-      {/* Tone Selector Pills (Polish + Reply modes) */}
+      {/* Tone Selector Pills */}
       {(mode === 'polish' || mode === 'reply') && (
         <div className="space-y-1.5 animate-fade-up">
           <span className="block text-[11px] font-medium text-slate-300">
@@ -638,7 +750,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
       <button
         type="button"
         disabled={!input.trim() || isLoading}
-        onClick={() => void handleRun()}
+        onClick={handleRun}
         className="accent-btn flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold"
       >
         {isLoading ? (
@@ -665,7 +777,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         </div>
       )}
 
-      {/* Result Card */}
+      {/* Result Card with Quick Refine Chips */}
       {output && !isLoading && (
         <div className="glass-card accent-ring space-y-2.5 rounded-xl p-3 animate-fade-up">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
@@ -680,14 +792,14 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
                 <button
                   type="button"
                   onClick={handleToggleSpeak}
-                  title={isSpeaking ? 'Stop reading' : 'Listen'}
+                  title={isSpeakingOutput ? 'Stop reading' : 'Listen aloud'}
                   className={`rounded-md p-1 transition-colors ${
-                    isSpeaking
+                    isSpeakingOutput
                       ? 'bg-white/15 accent-text'
                       : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  {isSpeaking ? (
+                  {isSpeakingOutput ? (
                     <VolumeX className="h-3.5 w-3.5" />
                   ) : (
                     <Volume2 className="h-3.5 w-3.5" />
@@ -696,7 +808,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => void handleRun()}
+                onClick={handleRun}
                 title="Regenerate"
                 className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
               >
@@ -708,6 +820,28 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
           <p className="select-text whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-slate-50">
             {output}
           </p>
+
+          {/* Instant 1-Click Refine Chips */}
+          <div className="flex flex-wrap gap-1 border-t border-white/[0.06] pt-2">
+            {(
+              [
+                { id: 'shorter', label: 'Shorter' },
+                { id: 'formal', label: 'More Formal' },
+                { id: 'casual', label: 'More Casual' },
+                { id: 'sinhala', label: '→ සිංහල' },
+                { id: 'singlish', label: '→ Singlish' },
+              ] as const
+            ).map((chip) => (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => handleQuickRefine(chip.id)}
+                className="rounded-full border border-white/10 bg-white/[0.035] px-2 py-0.5 text-[10px] font-medium text-slate-300 transition-colors hover:border-white/25 hover:bg-white/[0.09] hover:text-white"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
 
           <div className="flex gap-1.5">
             <CopyButton
