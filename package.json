@@ -1,8 +1,8 @@
 {
-  "name": "wxt-react-starter",
-  "version": "0.0.0",
+  "name": "sidelens-ai",
+  "version": "1.0.0",
   "private": true,
-  "description": "manifest.json description",
+  "description": "See, Understand & Polish Anything on the Web.",
   "type": "module",
   "scripts": {
     "dev": "wxt",
@@ -15,14 +15,21 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "lucide-react": "^1.96.0",
     "react": "^19.2.4",
-    "react-dom": "^19.2.4"
+    "react-dom": "^19.2.4",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
+    "@types/chrome": "^0.3.10",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@wxt-dev/module-react": "^1.1.5",
     "typescript": "^5.9.3",
+    "vite": "^8.4.6",
     "web-ext": "^10.5.0",
     "wxt": "^0.21.3"
   }
