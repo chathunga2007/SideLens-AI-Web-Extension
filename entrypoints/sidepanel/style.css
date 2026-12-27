@@ -1,12 +1,52 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  [data-accent='cyan'] {
     color-scheme: dark;
     --bg-base: #0b0f19;
     --bg-card: #131a2a;
-    --accent-cyan: #22d3ee;
-    --accent-indigo: #6366f1;
+    --accent-a: #22d3ee;
+    --accent-b: #6366f1;
+    --accent-a-rgb: 34, 211, 238;
+    --accent-b-rgb: 99, 102, 241;
+    --accent-soft: #a5f3fc;
+    --accent-border: rgba(34, 211, 238, 0.38);
+    --md-font-size: 13px;
+    --md-line-height: 1.62;
+  }
+
+  [data-accent='emerald'] {
+    --accent-a: #34d399;
+    --accent-b: #06b6d4;
+    --accent-a-rgb: 52, 211, 153;
+    --accent-b-rgb: 6, 182, 212;
+    --accent-soft: #a7f3d0;
+    --accent-border: rgba(52, 211, 153, 0.4);
+  }
+
+  [data-accent='violet'] {
+    --accent-a: #a78bfa;
+    --accent-b: #ec4899;
+    --accent-a-rgb: 167, 139, 250;
+    --accent-b-rgb: 236, 72, 153;
+    --accent-soft: #ddd6fe;
+    --accent-border: rgba(167, 139, 250, 0.42);
+  }
+
+  [data-density='compact'] {
+    --md-font-size: 12px;
+    --md-line-height: 1.5;
+  }
+
+  [data-density='comfortable'] {
+    --md-font-size: 13px;
+    --md-line-height: 1.62;
+  }
+
+  [data-density='spacious'] {
+    --md-font-size: 14px;
+    --md-line-height: 1.72;
   }
 
   html,
@@ -24,6 +64,7 @@
       -apple-system,
       BlinkMacSystemFont,
       'Noto Sans Sinhala',
+      'Nirmala UI',
       sans-serif;
     overflow: hidden;
   }
@@ -38,41 +79,116 @@
   }
 }
 
-/* Ambient dark gradient backdrop */
+/* Flagship layered obsidian backdrop with dynamic accent aura */
 .sidelens-shell {
   background:
-    radial-gradient(circle at 12% -6%, rgba(34, 211, 238, 0.14), transparent 42%),
-    radial-gradient(circle at 92% 4%, rgba(99, 102, 241, 0.16), transparent 44%),
-    #0b0f19;
+    radial-gradient(
+      ellipse 78% 36% at 14% -4%,
+      rgba(var(--accent-a-rgb), 0.16),
+      transparent 55%
+    ),
+    radial-gradient(
+      ellipse 70% 34% at 92% 2%,
+      rgba(var(--accent-b-rgb), 0.18),
+      transparent 58%
+    ),
+    linear-gradient(180deg, #0b0f19 0%, #090d16 100%);
 }
 
-/* Glassmorphic surface card */
+/* Glassmorphic surface with crisp inner top specular highlight */
 .glass-card {
   background: linear-gradient(
     180deg,
-    rgba(22, 30, 48, 0.88) 0%,
-    rgba(19, 26, 42, 0.82) 100%
+    rgba(24, 33, 52, 0.88) 0%,
+    rgba(17, 24, 40, 0.84) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .glass-input {
-  background: rgba(11, 15, 25, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 12, 22, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   transition:
     border-color 160ms ease,
-    box-shadow 160ms ease;
+    box-shadow 160ms ease,
+    background-color 160ms ease;
 }
 
 .glass-input:focus {
   outline: none;
-  border-color: rgba(34, 211, 238, 0.55);
-  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.12);
+  background: rgba(9, 14, 26, 0.9);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px rgba(var(--accent-a-rgb), 0.13);
 }
 
-/* Subtle custom scrollbars optimized for narrow side panels */
+/* Primary accent gradient buttons & pills */
+.accent-btn {
+  background: linear-gradient(125deg, var(--accent-a) 0%, var(--accent-b) 100%);
+  color: #060911;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 20px rgba(var(--accent-a-rgb), 0.24);
+  transition:
+    transform 120ms ease,
+    filter 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.accent-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 8px 24px rgba(var(--accent-a-rgb), 0.34);
+}
+
+.accent-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.accent-btn:disabled {
+  opacity: 0.42;
+  box-shadow: none;
+}
+
+.accent-pill-active {
+  background: linear-gradient(
+    135deg,
+    rgba(var(--accent-a-rgb), 0.22) 0%,
+    rgba(var(--accent-b-rgb), 0.26) 100%
+  );
+  border-color: var(--accent-border);
+  color: #f8fafc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 16px rgba(var(--accent-a-rgb), 0.14);
+}
+
+.accent-text {
+  color: var(--accent-soft);
+}
+
+.accent-ring {
+  border-color: var(--accent-border);
+}
+
+.accent-title-gradient {
+  background: linear-gradient(
+    95deg,
+    var(--accent-soft) 0%,
+    #ffffff 48%,
+    var(--accent-b) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Subtle custom scrollbars */
 .slim-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -88,7 +204,7 @@
 }
 
 .slim-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(34, 211, 238, 0.42);
+  background: rgba(var(--accent-a-rgb), 0.48);
 }
 
 /* Shimmer loading skeleton */
@@ -105,11 +221,11 @@
   background: linear-gradient(
     90deg,
     rgba(255, 255, 255, 0.05) 25%,
-    rgba(34, 211, 238, 0.14) 50%,
+    rgba(var(--accent-a-rgb), 0.18) 50%,
     rgba(255, 255, 255, 0.05) 75%
   );
   background-size: 200% 100%;
-  animation: sidelens-shimmer 1.6s ease-in-out infinite;
+  animation: sidelens-shimmer 1.5s ease-in-out infinite;
 }
 
 @keyframes sidelens-fade-up {
@@ -124,13 +240,13 @@
 }
 
 .animate-fade-up {
-  animation: sidelens-fade-up 180ms ease-out;
+  animation: sidelens-fade-up 190ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Compact Markdown styling for Side Panel AI responses */
+/* Compact Markdown styling optimized for English + Sinhala Unicode */
 .md-content {
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--md-font-size);
+  line-height: var(--md-line-height);
   color: #e2e8f0;
   word-break: break-word;
 }
@@ -153,27 +269,27 @@
 .md-content h4 {
   font-weight: 600;
   color: #f8fafc;
-  margin: 0.7rem 0 0.35rem;
-  line-height: 1.3;
+  margin: 0.72rem 0 0.35rem;
+  line-height: 1.35;
 }
 
 .md-content h1 {
-  font-size: 15px;
+  font-size: 1.15em;
 }
 
 .md-content h2 {
-  font-size: 14px;
+  font-size: 1.08em;
 }
 
 .md-content h3 {
-  font-size: 13px;
-  color: #67e8f9;
+  font-size: 1em;
+  color: var(--accent-soft);
 }
 
 .md-content ul,
 .md-content ol {
   margin: 0.4rem 0;
-  padding-left: 1.15rem;
+  padding-left: 1.2rem;
 }
 
 .md-content ul {
@@ -185,11 +301,11 @@
 }
 
 .md-content li {
-  margin: 0.2rem 0;
+  margin: 0.22rem 0;
 }
 
 .md-content li::marker {
-  color: #22d3ee;
+  color: var(--accent-a);
 }
 
 .md-content strong {
@@ -198,70 +314,52 @@
 }
 
 .md-content a {
-  color: #22d3ee;
+  color: var(--accent-soft);
   text-decoration: underline;
-  text-decoration-color: rgba(34, 211, 238, 0.4);
+  text-decoration-color: rgba(var(--accent-a-rgb), 0.45);
   text-underline-offset: 2px;
 }
 
 .md-content blockquote {
   margin: 0.5rem 0;
-  padding: 0.35rem 0.65rem;
-  border-left: 2px solid rgba(34, 211, 238, 0.6);
-  background: rgba(34, 211, 238, 0.06);
-  border-radius: 0 6px 6px 0;
+  padding: 0.4rem 0.7rem;
+  border-left: 2px solid var(--accent-a);
+  background: rgba(var(--accent-a-rgb), 0.07);
+  border-radius: 0 8px 8px 0;
   color: #cbd5e1;
 }
 
-.md-content code {
+.md-content :not(pre) > code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11.5px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  padding: 0.08rem 0.32rem;
-  border-radius: 5px;
-  color: #67e8f9;
-}
-
-.md-content pre {
-  margin: 0.55rem 0;
-  padding: 0.65rem 0.75rem;
-  background: #070a12;
+  font-size: 0.88em;
+  background: rgba(10, 16, 28, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  overflow-x: auto;
-}
-
-.md-content pre code {
-  background: transparent;
-  border: none;
-  padding: 0;
-  color: #e2e8f0;
-  font-size: 11.5px;
-  line-height: 1.5;
+  padding: 0.08rem 0.34rem;
+  border-radius: 5px;
+  color: var(--accent-soft);
 }
 
 .md-content table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.5rem 0;
-  font-size: 12px;
+  margin: 0.55rem 0;
+  font-size: 0.9em;
 }
 
 .md-content th,
 .md-content td {
   border: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 0.3rem 0.45rem;
+  padding: 0.32rem 0.48rem;
   text-align: left;
 }
 
 .md-content th {
-  background: rgba(99, 102, 241, 0.14);
+  background: rgba(var(--accent-b-rgb), 0.16);
   color: #f8fafc;
 }
 
 .md-content hr {
   border: none;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  margin: 0.65rem 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  margin: 0.7rem 0;
 }
