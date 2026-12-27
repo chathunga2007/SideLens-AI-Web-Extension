@@ -1,5 +1,13 @@
 import { getSettings } from './storage';
-import type { LanguageOption, PageContext, PolishTone } from './types';
+import type {
+  ContextMenuAction,
+  GeminiModelId,
+  LanguageOption,
+  PageContext,
+  PolishTone,
+  ReplyIntent,
+  TranslationStyle,
+} from './types';
 
 /**
  * Gemini API transport configuration.
@@ -7,7 +15,6 @@ import type { LanguageOption, PageContext, PolishTone } from './types';
  * and leave UI components completely untouched.
  */
 const GEMINI_CONFIG = {
-  model: 'gemini-2.5-flash',
   baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
   proxyUrl: null as string | null,
 } as const;
@@ -87,6 +94,7 @@ export interface GenerateOptions {
   maxOutputTokens?: number;
   signal?: AbortSignal;
   apiKeyOverride?: string;
+  modelOverride?: GeminiModelId;
 }
 
 export function buildLanguageInstruction(language: LanguageOption): string {
@@ -106,19 +114,19 @@ function parseDataUrl(dataUrl: string): { mimeType: string; data: string } {
   const mimeType = match?.[1];
   const data = match?.[2];
   if (!mimeType || !data) {
-    throw new GeminiError('API_ERROR', 'Invalid image data format. Please recapture the screenshot.');
+    throw new GeminiError(
+      'API_ERROR',
+      'Invalid image data format. Please recapture or re-upload the image.',
+    );
   }
-  return {
-    mimeType,
-    data,
-  };
+  return { mimeType, data };
 }
 
-function buildEndpoint(): string {
+function buildEndpoint(model: GeminiModelId): string {
   if (GEMINI_CONFIG.proxyUrl) {
     return GEMINI_CONFIG.proxyUrl;
   }
-  return `${GEMINI_CONFIG.baseUrl}/${GEMINI_CONFIG.model}:generateContent`;
+  return `${GEMINI_CONFIG.baseUrl}/${model}:generateContent`;
 }
 
 function extractText(data: GeminiResponseBody): string {
@@ -132,7 +140,10 @@ function extractText(data: GeminiResponseBody): string {
 
   const candidate = data.candidates?.[0];
   if (!candidate) {
-    throw new GeminiError('EMPTY_RESPONSE', 'Gemini returned no response. Please try again.');
+    throw new GeminiError(
+      'EMPTY_RESPONSE',
+      'Gemini returned no response. Please try again.',
+    );
   }
 
   if (candidate.finishReason === 'SAFETY') {
@@ -144,13 +155,19 @@ function extractText(data: GeminiResponseBody): string {
 
   const parts = candidate.content?.parts ?? [];
   const text = parts
-    .filter((part): part is GeminiTextPart => typeof part.text === 'string' && !part.thought)
+    .filter(
+      (part): part is GeminiTextPart =>
+        typeof part.text === 'string' && !part.thought,
+    )
     .map((part) => part.text)
     .join('')
     .trim();
 
   if (!text) {
-    throw new GeminiError('EMPTY_RESPONSE', 'Gemini returned an empty response. Please try again.');
+    throw new GeminiError(
+      'EMPTY_RESPONSE',
+      'Gemini returned an empty response. Please try again.',
+    );
   }
 
   return text;
@@ -172,7 +189,13 @@ function mapHttpError(status: number, rawMessage?: string): GeminiError {
   if (status === 429) {
     return new GeminiError(
       'RATE_LIMIT',
-      'Rate limit reached for Gemini API. Wait a few seconds and try again.',
+      'Rate limit reached for Gemini API. Wait a few seconds or switch to Flash-Lite in Settings.',
+    );
+  }
+  if (status === 404) {
+    return new GeminiError(
+      'API_ERROR',
+      rawMessage || 'Selected model is unavailable. Try switching models in Settings.',
     );
   }
   return new GeminiError(
@@ -184,9 +207,11 @@ function mapHttpError(status: number, rawMessage?: string): GeminiError {
 export async function generateContent(options: GenerateOptions): Promise<{
   text: string;
   language: LanguageOption;
+  model: GeminiModelId;
 }> {
   const settings = await getSettings();
   const apiKey = (options.apiKeyOverride ?? settings.apiKey).trim();
+  const model = options.modelOverride ?? settings.model;
 
   if (!GEMINI_CONFIG.proxyUrl && !apiKey) {
     throw new GeminiError(
@@ -241,7 +266,7 @@ export async function generateContent(options: GenerateOptions): Promise<{
 
   let response: Response;
   try {
-    response = await fetch(buildEndpoint(), {
+    response = await fetch(buildEndpoint(model), {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -274,6 +299,7 @@ export async function generateContent(options: GenerateOptions): Promise<{
   return {
     text: extractText(parsed),
     language: settings.language,
+    model,
   };
 }
 
@@ -288,9 +314,9 @@ export async function askChatWithContext(params: {
   const language = params.languageOverride ?? settings.language;
 
   const systemParts = [
-    'You are SideLens AI, a concise, accurate, and helpful browser side-panel assistant.',
+    'You are SideLens AI, a sharp, accurate, and helpful browser side-panel assistant.',
     buildLanguageInstruction(language),
-    'Use clean Markdown formatting (short headings, bullet points, or code blocks) optimized for a narrow side panel.',
+    'Use clean, compact Markdown (short headings, bullet points, or code blocks with language tags) optimized for a narrow side panel.',
   ];
 
   if (params.pageContext) {
@@ -305,7 +331,7 @@ export async function askChatWithContext(params: {
   const { text } = await generateContent({
     prompt: params.prompt,
     systemInstruction: systemParts.join('\n\n'),
-    history: params.history.slice(-10),
+    history: params.history.slice(-12),
     temperature: 0.5,
     signal: params.signal,
   });
@@ -313,30 +339,76 @@ export async function askChatWithContext(params: {
   return text;
 }
 
-export async function explainSelectedText(params: {
+export async function runContextMenuAction(params: {
+  action: ContextMenuAction;
   selectedText: string;
   pageTitle?: string;
   pageUrl?: string;
   signal?: AbortSignal;
 }): Promise<{ text: string; language: LanguageOption }> {
   const settings = await getSettings();
-  const systemInstruction = [
-    'You are SideLens AI, a helpful browser assistant specializing in explaining selected web text clearly and concisely.',
-    buildLanguageInstruction(settings.language),
-    'Give a crisp explanation, define any difficult jargon or concepts, and use a quick example or bullet points only if it genuinely helps.',
-  ].join('\n\n');
-
   const sourceLine =
     params.pageTitle || params.pageUrl
       ? `\n\nSource: ${params.pageTitle ?? 'Webpage'}${params.pageUrl ? ` (${params.pageUrl})` : ''}`
       : '';
 
-  return generateContent({
-    prompt: `Explain the following selected text clearly:\n\n"""\n${params.selectedText}\n"""${sourceLine}`,
+  let systemInstruction: string;
+  let prompt: string;
+  let temperature = 0.35;
+
+  switch (params.action) {
+    case 'translate-sinhala':
+      systemInstruction =
+        'You are an expert English/Singlish-to-Sinhala translator. Translate the user text accurately into natural, fluent Sinhala Unicode (සිංහල). Preserve code blocks, URLs, and technical names in English when appropriate. Return the clean translation first; add a brief 1-line note only if an idiom needs clarification.';
+      prompt = `Translate this text into natural Sinhala (සිංහල):\n\n"""\n${params.selectedText}\n"""`;
+      temperature = 0.25;
+      break;
+    case 'translate-singlish':
+      systemInstruction =
+        'You are an expert English/Sinhala-to-Sri-Lankan-Singlish translator. Translate into natural, readable Singlish (Sinhala written in Latin letters) that sounds like how Sri Lankans actually speak and text. Preserve code and technical names. Keep it clean and concise.';
+      prompt = `Translate this text into natural Singlish:\n\n"""\n${params.selectedText}\n"""`;
+      temperature = 0.3;
+      break;
+    case 'polish-english':
+      systemInstruction =
+        'You are an expert Sri Lankan Singlish/Sinhala-to-English writing assistant. Convert the text into clear, natural, polished professional English. Return ONLY the polished text without extra chatter.';
+      prompt = params.selectedText;
+      temperature = 0.25;
+      break;
+    case 'summarize':
+      systemInstruction = [
+        'You are SideLens AI, a concise summarizer.',
+        buildLanguageInstruction(settings.language),
+        'Summarize using crisp bullet points highlighting only the key facts.',
+      ].join('\n\n');
+      prompt = `Summarize this text concisely:\n\n"""\n${params.selectedText}\n"""${sourceLine}`;
+      break;
+    case 'fix-grammar':
+      systemInstruction =
+        'You are an expert editor. Fix grammar, spelling, punctuation, and clarity while keeping the original language and meaning. Return the corrected version clearly, followed by a brief bullet list of major fixes if there were notable issues.';
+      prompt = `Fix grammar and spelling:\n\n"""\n${params.selectedText}\n"""`;
+      temperature = 0.2;
+      break;
+    case 'explain':
+    default:
+      systemInstruction = [
+        'You are SideLens AI, a helpful browser assistant specializing in explaining selected web text clearly and concisely.',
+        buildLanguageInstruction(settings.language),
+        'Give a crisp explanation, define difficult jargon or concepts, and include a quick example or bullet points only when helpful.',
+      ].join('\n\n');
+      prompt = `Explain the following selected text clearly:\n\n"""\n${params.selectedText}\n"""${sourceLine}`;
+      temperature = 0.4;
+      break;
+  }
+
+  const { text, language } = await generateContent({
+    prompt,
     systemInstruction,
-    temperature: 0.4,
+    temperature,
     signal: params.signal,
   });
+
+  return { text, language };
 }
 
 export async function analyzeScreenshot(params: {
@@ -346,12 +418,13 @@ export async function analyzeScreenshot(params: {
 }): Promise<string> {
   const settings = await getSettings();
   const userPrompt =
-    params.prompt?.trim() || 'Explain what is shown in this image clearly and concisely.';
+    params.prompt?.trim() ||
+    'Explain what is shown in this image clearly and concisely.';
 
   const systemInstruction = [
     'You are SideLens AI Vision, an expert visual analysis assistant inside a browser side panel.',
     buildLanguageInstruction(settings.language),
-    'Be accurate with visible text, UI elements, code, diagrams, errors, or math. Format responses with compact Markdown for easy reading in a narrow panel.',
+    'Be accurate with visible text, UI elements, code, diagrams, errors, or math. Format responses with compact Markdown (including language-tagged code blocks) for easy reading in a narrow panel.',
   ].join('\n\n');
 
   const { text } = await generateContent({
@@ -372,8 +445,12 @@ const TONE_GUIDANCE: Record<PolishTone, string> = {
     'Warm, natural, relaxed everyday English suitable for teammates, friends, or casual chats.',
   'Formal Email':
     'Courteous, well-structured formal business English suitable for an executive or external email (include greeting/sign-off only if the input calls for a full email).',
+  'Short & Punchy':
+    'Ultra-concise, clear, direct English. Strip fluff while preserving the exact meaning — ideal for chat apps.',
+  Confident:
+    'Assertive, clear, executive-level English that commands respect without sounding rude or arrogant.',
   'Grammar Fix Only':
-    'Fix only grammar, spelling, punctuation, and awkward phrasing while preserving the original meaning and tone as closely as possible. If the input is Singlish or Sinhala, translate naturally into clean English with minimal embellishment.',
+    'Fix only grammar, spelling, punctuation, and awkward phrasing while preserving the original meaning and voice as closely as possible. If the input is Singlish or Sinhala, translate naturally into clean English with minimal embellishment.',
 };
 
 export async function polishToEnglish(params: {
@@ -384,7 +461,7 @@ export async function polishToEnglish(params: {
   const systemInstruction = [
     'You are an expert Sri Lankan Singlish and Sinhala-to-English writing assistant.',
     'The user will provide text written in Singlish (Sinhala written in Latin letters), Sinhala Unicode script (සිංහල), mixed Singlish/English, or rough English.',
-    'Understand Sri Lankan colloquial expressions, idioms, particles (e.g., machan, ban, neda, ne, poddak, hariyata, wade, awul, patta), and context accurately.',
+    'Understand Sri Lankan colloquial expressions, idioms, particles (e.g., machan, ban, neda, ne, poddak, hariyata, wade, awul, patta, ela, supiri), and context accurately.',
     `Rewrite it into natural, idiomatic English matching this tone: ${params.tone} — ${TONE_GUIDANCE[params.tone]}`,
     'CRITICAL: Return ONLY the final polished English text. Do NOT include introductions, explanations, quotation marks, markdown fences, labels, or extra chatter.',
   ].join('\n\n');
@@ -400,12 +477,96 @@ export async function polishToEnglish(params: {
   return text.trim();
 }
 
-export async function testGeminiConnection(apiKey: string): Promise<string> {
+export async function translateText(params: {
+  input: string;
+  from: LanguageOption | 'Auto';
+  to: LanguageOption;
+  style: TranslationStyle;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const targetDesc =
+    params.to === 'Sinhala'
+      ? 'natural, fluent Sinhala Unicode script (සිංහල)'
+      : params.to === 'Singlish'
+        ? 'natural, readable Sri Lankan Singlish (Sinhala written in Latin/English letters, matching how Sri Lankans naturally speak and text)'
+        : 'natural, idiomatic English';
+
+  const styleDesc =
+    params.style === 'Formal'
+      ? 'Use polite, respectful, formal wording (e.g. ඔබ / ඔබතුමා register in Sinhala).'
+      : params.style === 'Casual'
+        ? 'Use warm, everyday conversational wording suitable for friends/chats.'
+        : 'Use balanced, natural everyday phrasing accurate to the context.';
+
+  const systemInstruction = [
+    'You are an elite Sri Lankan trilingual translator specializing in English, Sinhala Unicode (සිංහල), and Singlish.',
+    `Translate the user's text from ${params.from === 'Auto' ? 'the detected language' : params.from} into ${targetDesc}.`,
+    styleDesc,
+    'Preserve formatting, line breaks, emojis, URLs, code snippets, and proper nouns naturally.',
+    'CRITICAL: Return ONLY the final translated text. Do NOT include explanations, pronunciation notes, quotation marks, labels, or extra chatter.',
+  ].join('\n\n');
+
+  const { text } = await generateContent({
+    prompt: params.input,
+    systemInstruction,
+    temperature: 0.25,
+    maxOutputTokens: 3072,
+    signal: params.signal,
+  });
+
+  return text.trim();
+}
+
+export async function generateSmartReply(params: {
+  incomingMessage: string;
+  intent: ReplyIntent;
+  customNote?: string;
+  tone: PolishTone;
+  language: LanguageOption;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const intentInstruction =
+    params.intent === 'Custom' && params.customNote?.trim()
+      ? `User's specific reply instructions (may be in Singlish, Sinhala, or English): ${params.customNote.trim()}`
+      : `Reply intent: ${params.intent}${params.customNote?.trim() ? ` — Extra details: ${params.customNote.trim()}` : ''}`;
+
+  const langDesc =
+    params.language === 'Sinhala'
+      ? 'Sinhala Unicode script (සිංහල)'
+      : params.language === 'Singlish'
+        ? 'natural Sri Lankan Singlish'
+        : 'natural, idiomatic English';
+
+  const systemInstruction = [
+    'You are SideLens AI, an expert communication assistant.',
+    'Draft a crisp, ready-to-send reply to the received message provided by the user.',
+    intentInstruction,
+    `Tone: ${params.tone} — ${TONE_GUIDANCE[params.tone]}`,
+    `Language: Write the reply in ${langDesc}.`,
+    'CRITICAL: Return ONLY the ready-to-send reply text without quotes, labels, or commentary.',
+  ].join('\n\n');
+
+  const { text } = await generateContent({
+    prompt: `Received message:\n"""\n${params.incomingMessage}\n"""`,
+    systemInstruction,
+    temperature: 0.35,
+    maxOutputTokens: 2048,
+    signal: params.signal,
+  });
+
+  return text.trim();
+}
+
+export async function testGeminiConnection(
+  apiKey: string,
+  model?: GeminiModelId,
+): Promise<string> {
   const { text } = await generateContent({
     prompt: 'Reply with exactly: "Connected!"',
     temperature: 0,
     maxOutputTokens: 64,
     apiKeyOverride: apiKey,
+    modelOverride: model,
   });
   return text;
 }
