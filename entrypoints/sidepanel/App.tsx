@@ -11,6 +11,7 @@ import {
   runContextMenuAction,
 } from '../../utils/gemini';
 import { cropScreenshot } from '../../utils/image';
+import { speakWithOptions } from '../../utils/speech';
 import {
   addStudioHistoryItem,
   clearChatHistory,
@@ -19,6 +20,7 @@ import {
   clearPendingExplain,
   clearStudioHistory,
   getChatHistory,
+  getCustomPrompts,
   getPendingCapture,
   getPendingExplain,
   getSettings,
@@ -26,6 +28,7 @@ import {
   getUsageStats,
   incrementUsageStat,
   saveChatHistory,
+  saveCustomPrompts,
   saveSettings,
   subscribeToSettings,
 } from '../../utils/storage';
@@ -39,6 +42,7 @@ import {
   type PageContext,
   type PendingCapturePayload,
   type PendingExplainPayload,
+  type PromptTemplate,
   type SidePanelEventMessage,
   type StudioHistoryItem,
   type TabId,
@@ -49,6 +53,7 @@ import { PolisherTab } from './components/PolisherTab';
 import { SettingsTab } from './components/SettingsTab';
 import { SnapVisionTab } from './components/SnapVisionTab';
 import { Toast, type ToastKind, type ToastMessage } from './components/Toast';
+import { VoicePlayerBar } from './components/VoicePlayerBar';
 
 const NAV_TABS: ReadonlyArray<{
   id: TabId;
@@ -69,6 +74,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   model: 'gemini-2.5-flash',
   accent: 'cyan',
   density: 'comfortable',
+  voiceName: '',
+  speechRate: 1.0,
+  autoSpeak: false,
+  micLanguage: 'en-US',
 };
 
 function createMessageId(prefix: string): string {
@@ -80,6 +89,9 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [stats, setStats] = useState<UsageStats>({ chats: 0, snaps: 0, studio: 0 });
+  const [customPrompts, setCustomPrompts] = useState<PromptTemplate[]>([]);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
 
   // Chat state (persisted)
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -100,7 +112,6 @@ export default function App() {
   // Toast state
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  // Deduplication refs for event/storage dual-delivery
   const processedExplainIds = useRef<Set<string>>(new Set());
   const processedCaptureIds = useRef<Set<string>>(new Set());
 
@@ -108,13 +119,11 @@ export default function App() {
     setToast({ id: Date.now() + Math.random(), kind, text });
   }, []);
 
-  // Apply theme accent & density live to document root
   useEffect(() => {
     document.documentElement.setAttribute('data-accent', settings.accent);
     document.documentElement.setAttribute('data-density', settings.density);
   }, [settings.accent, settings.density]);
 
-  // Persist chat history whenever messages change after hydration
   useEffect(() => {
     if (!chatHydrated) return;
     void saveChatHistory(messages);
@@ -123,6 +132,23 @@ export default function App() {
   const bumpStat = useCallback((key: keyof UsageStats) => {
     void incrementUsageStat(key).then(setStats).catch(() => {});
   }, []);
+
+  const maybeAutoSpeak = useCallback(
+    (id: string, text: string, label: string) => {
+      const s = settingsRef.current;
+      if (!s.autoSpeak) return;
+      void speakWithOptions({
+        id,
+        text,
+        language: s.language,
+        preferredVoiceName: s.voiceName,
+        rate: s.speechRate,
+        label,
+        onFallbackWarning: (w) => notify('info', w),
+      });
+    },
+    [notify],
+  );
 
   const handleContextActionPayload = useCallback(
     async (payload: PendingExplainPayload) => {
@@ -157,16 +183,13 @@ export default function App() {
           pageUrl: payload.url,
           signal: controller.signal,
         });
+        const msgId = createMessageId('a');
         setMessages((prev) => [
           ...prev,
-          {
-            id: createMessageId('a'),
-            role: 'assistant',
-            content: text,
-            timestamp: Date.now(),
-          },
+          { id: msgId, role: 'assistant', content: text, timestamp: Date.now() },
         ]);
         bumpStat('chats');
+        maybeAutoSpeak(msgId, text, meta.badge);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         const message =
@@ -188,7 +211,7 @@ export default function App() {
         setIsChatLoading(false);
       }
     },
-    [bumpStat, notify],
+    [bumpStat, maybeAutoSpeak, notify],
   );
 
   const handleCapturePayload = useCallback(
@@ -231,16 +254,26 @@ export default function App() {
       getChatHistory(),
       getStudioHistory(),
       getUsageStats(),
+      getCustomPrompts(),
     ])
-      .then(([loadedSettings, loadedChat, loadedStudio, loadedStats]) => {
-        if (!active) return;
-        setSettings(loadedSettings);
-        setSettingsLoaded(true);
-        setMessages(loadedChat);
-        setChatHydrated(true);
-        setStudioHistory(loadedStudio);
-        setStats(loadedStats);
-      })
+      .then(
+        ([
+          loadedSettings,
+          loadedChat,
+          loadedStudio,
+          loadedStats,
+          loadedPrompts,
+        ]) => {
+          if (!active) return;
+          setSettings(loadedSettings);
+          setSettingsLoaded(true);
+          setMessages(loadedChat);
+          setChatHydrated(true);
+          setStudioHistory(loadedStudio);
+          setStats(loadedStats);
+          setCustomPrompts(loadedPrompts);
+        },
+      )
       .catch(() => {
         if (!active) return;
         setSettingsLoaded(true);
@@ -260,13 +293,7 @@ export default function App() {
       .catch(() => {});
 
     const unsubscribeSettings = subscribeToSettings((update) => {
-      setSettings((prev) => ({
-        apiKey: update.apiKey ?? prev.apiKey,
-        language: update.language ?? prev.language,
-        model: update.model ?? prev.model,
-        accent: update.accent ?? prev.accent,
-        density: update.density ?? prev.density,
-      }));
+      setSettings((prev) => ({ ...prev, ...update }));
     });
 
     const handleRuntimeMessage = (rawMessage: unknown) => {
@@ -301,9 +328,8 @@ export default function App() {
   const handleCycleLanguage = async () => {
     const idx = LANG_CYCLE.indexOf(settings.language);
     const nextLang = LANG_CYCLE[(idx + 1) % LANG_CYCLE.length] ?? 'English';
-    const next = { ...settings, language: nextLang };
     try {
-      await handleSaveSettings(next);
+      await handleSaveSettings({ ...settings, language: nextLang });
       notify('info', `Reply language switched to ${nextLang}`);
     } catch {
       notify('error', 'Failed to switch language.');
@@ -334,16 +360,13 @@ export default function App() {
         pageContext: activeContext,
         signal: controller.signal,
       });
+      const msgId = createMessageId('a');
       setMessages((prev) => [
         ...prev,
-        {
-          id: createMessageId('a'),
-          role: 'assistant',
-          content: reply,
-          timestamp: Date.now(),
-        },
+        { id: msgId, role: 'assistant', content: reply, timestamp: Date.now() },
       ]);
       bumpStat('chats');
+      maybeAutoSpeak(msgId, reply, 'Chat Reply');
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const message =
@@ -382,9 +405,7 @@ export default function App() {
 
   const handleRegenerateLast = () => {
     if (isChatLoading || messages.length === 0) return;
-    const lastUserIdx = [...messages]
-      .map((m) => m.role)
-      .lastIndexOf('user');
+    const lastUserIdx = [...messages].map((m) => m.role).lastIndexOf('user');
     if (lastUserIdx === -1) return;
     const lastUserMsg = messages[lastUserIdx];
     if (!lastUserMsg) return;
@@ -418,6 +439,27 @@ export default function App() {
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setActiveTab('chat');
     notify('info', 'Moved to Chat for follow-up questions.');
+  };
+
+  const handleAddCustomPrompt = (title: string, prompt: string) => {
+    const item: PromptTemplate = {
+      id: `custom-${Date.now()}`,
+      title,
+      prompt,
+      category: 'Custom',
+      isCustom: true,
+    };
+    const next = [item, ...customPrompts];
+    setCustomPrompts(next);
+    void saveCustomPrompts(next);
+    notify('success', `Saved prompt: ${title}`);
+  };
+
+  const handleDeleteCustomPrompt = (id: string) => {
+    const next = customPrompts.filter((p) => p.id !== id);
+    setCustomPrompts(next);
+    void saveCustomPrompts(next);
+    notify('info', 'Prompt deleted.');
   };
 
   const handleClearChat = () => {
@@ -466,8 +508,8 @@ export default function App() {
                 <h1 className="accent-title-gradient truncate text-[14.5px] font-bold tracking-tight">
                   SideLens AI
                 </h1>
-                <span className="rounded border border-white/10 bg-white/[0.05] px-1 py-0.5 text-[8.5px] font-bold tracking-wider text-slate-300">
-                  PRO
+                <span className="rounded border border-white/10 bg-white/[0.05] px-1 py-0.5 text-[8.5px] font-semibold text-slate-300">
+                  v1.0.0
                 </span>
               </div>
               <p className="truncate text-[9.5px] leading-none text-slate-400">
@@ -477,11 +519,10 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {/* 1-Click Language Toggle Pill */}
             <button
               type="button"
               onClick={() => void handleCycleLanguage()}
-              title="Click to switch reply language (EN → සිං → SL)"
+              title="Switch reply language (EN → සිං → SL)"
               className="accent-pill-active inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition-transform active:scale-95"
             >
               <span>{LANGUAGE_SHORT_LABELS[settings.language]}</span>
@@ -527,7 +568,11 @@ export default function App() {
                     : 'border border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
                 }`}
               >
-                <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'accent-text' : 'text-slate-400'}`} />
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    active ? 'accent-text' : 'text-slate-400'
+                  }`}
+                />
                 <span className="whitespace-nowrap">{label}</span>
               </button>
             );
@@ -543,7 +588,8 @@ export default function App() {
             pageContext={pageContext}
             isLoading={isChatLoading}
             hasApiKey={hasApiKey}
-            language={settings.language}
+            settings={settings}
+            customPrompts={customPrompts}
             onAttachContext={setPageContext}
             onClearContext={() => setPageContext(null)}
             onSendMessage={(text, contextOverride) =>
@@ -556,6 +602,8 @@ export default function App() {
               notify('info', 'Generation stopped.');
             }}
             onClearChat={handleClearChat}
+            onAddCustomPrompt={handleAddCustomPrompt}
+            onDeleteCustomPrompt={handleDeleteCustomPrompt}
             onSendToStudio={(text) => {
               setStudioPrefill(text);
               setActiveTab('polisher');
@@ -586,7 +634,7 @@ export default function App() {
         {activeTab === 'polisher' && (
           <PolisherTab
             hasApiKey={hasApiKey}
-            defaultLanguage={settings.language}
+            settings={settings}
             prefillText={studioPrefill}
             history={studioHistory}
             onConsumePrefill={() => setStudioPrefill(null)}
@@ -607,6 +655,9 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Global floating Voice Player Bar */}
+      <VoicePlayerBar />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
