@@ -1,29 +1,65 @@
 import {
+  CONTEXT_ACTION_META,
   STORAGE_KEYS,
   type BackgroundMessage,
   type CaptureVisibleTabResponse,
+  type ContextMenuAction,
   type PendingCapturePayload,
   type PendingExplainPayload,
   type SidePanelEventMessage,
 } from '../utils/types';
 
-const CONTEXT_MENU_ID = 'sidelens-explain';
+const PARENT_MENU_ID = 'sidelens-root';
+const LEGACY_EXPLAIN_ID = 'sidelens-explain';
+
+const MENU_ACTION_MAP: Readonly<Record<string, ContextMenuAction>> = {
+  [LEGACY_EXPLAIN_ID]: 'explain',
+  'sidelens-translate-sinhala': 'translate-sinhala',
+  'sidelens-translate-singlish': 'translate-singlish',
+  'sidelens-polish-english': 'polish-english',
+  'sidelens-summarize': 'summarize',
+  'sidelens-fix-grammar': 'fix-grammar',
+};
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function registerContextMenu(): void {
+function registerContextMenus(): void {
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
+
     chrome.contextMenus.create(
       {
-        id: CONTEXT_MENU_ID,
-        title: 'Explain with SideLens AI',
+        id: PARENT_MENU_ID,
+        title: 'SideLens AI',
         contexts: ['selection'],
       },
       () => {
         void chrome.runtime.lastError;
+
+        const items: ReadonlyArray<{ id: string; action: ContextMenuAction }> = [
+          { id: LEGACY_EXPLAIN_ID, action: 'explain' },
+          { id: 'sidelens-translate-sinhala', action: 'translate-sinhala' },
+          { id: 'sidelens-translate-singlish', action: 'translate-singlish' },
+          { id: 'sidelens-polish-english', action: 'polish-english' },
+          { id: 'sidelens-summarize', action: 'summarize' },
+          { id: 'sidelens-fix-grammar', action: 'fix-grammar' },
+        ];
+
+        for (const item of items) {
+          chrome.contextMenus.create(
+            {
+              id: item.id,
+              parentId: PARENT_MENU_ID,
+              title: CONTEXT_ACTION_META[item.action].menuTitle,
+              contexts: ['selection'],
+            },
+            () => {
+              void chrome.runtime.lastError;
+            },
+          );
+        }
       },
     );
   });
@@ -69,16 +105,18 @@ export default defineBackground(() => {
 
   chrome.runtime.onInstalled.addListener(() => {
     configureSidePanelBehavior();
-    registerContextMenu();
+    registerContextMenus();
   });
 
   chrome.runtime.onStartup.addListener(() => {
     configureSidePanelBehavior();
-    registerContextMenu();
+    registerContextMenus();
   });
 
   chrome.contextMenus.onClicked.addListener((info, tab) => {
-    if (info.menuItemId !== CONTEXT_MENU_ID) return;
+    const menuId = String(info.menuItemId);
+    const action = MENU_ACTION_MAP[menuId];
+    if (!action) return;
 
     const selectedText = info.selectionText?.trim();
     if (!selectedText) return;
@@ -99,7 +137,8 @@ export default defineBackground(() => {
     }
 
     const payload: PendingExplainPayload = {
-      id: createId('explain'),
+      id: createId('ctx'),
+      action,
       text: selectedText,
       url: info.pageUrl || tab?.url,
       title: tab?.title,
