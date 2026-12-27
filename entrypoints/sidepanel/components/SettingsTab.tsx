@@ -1,40 +1,67 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cpu,
   ExternalLink,
   Eye,
   EyeOff,
   Globe2,
   KeyRound,
+  Keyboard,
   Loader2,
+  Palette,
   Save,
   ShieldCheck,
   Trash2,
+  Type,
   Wifi,
 } from 'lucide-react';
 import { GeminiError, testGeminiConnection } from '../../../utils/gemini';
-import { saveSettings } from '../../../utils/storage';
 import {
   LANGUAGE_LABELS,
+  MODEL_OPTIONS,
   type AppSettings,
+  type GeminiModelId,
   type LanguageOption,
+  type TextDensity,
+  type ThemeAccent,
+  type UsageStats,
 } from '../../../utils/types';
 
 interface SettingsTabProps {
   settings: AppSettings;
-  onSettingsSaved: (next: AppSettings) => void;
+  stats: UsageStats;
+  onSaveSettings: (next: AppSettings) => Promise<void>;
+  onClearHistoryAndStats: () => Promise<void>;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }
 
 const LANGUAGE_OPTIONS: LanguageOption[] = ['English', 'Sinhala', 'Singlish'];
 
+const ACCENT_OPTIONS: ReadonlyArray<{
+  id: ThemeAccent;
+  label: string;
+  swatch: string;
+}> = [
+  { id: 'cyan', label: 'Neon Cyan', swatch: 'from-cyan-400 to-indigo-500' },
+  { id: 'emerald', label: 'Cyber Mint', swatch: 'from-emerald-400 to-cyan-500' },
+  { id: 'violet', label: 'Aurora', swatch: 'from-violet-400 to-pink-500' },
+];
+
+const DENSITY_OPTIONS: ReadonlyArray<{ id: TextDensity; label: string }> = [
+  { id: 'compact', label: 'Compact' },
+  { id: 'comfortable', label: 'Normal' },
+  { id: 'spacious', label: 'Large' },
+];
+
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   settings,
-  onSettingsSaved,
+  stats,
+  onSaveSettings,
+  onClearHistoryAndStats,
   onNotify,
 }) => {
   const [apiKeyInput, setApiKeyInput] = useState(settings.apiKey);
-  const [language, setLanguage] = useState<LanguageOption>(settings.language);
   const [showKey, setShowKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -45,71 +72,42 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   useEffect(() => {
     setApiKeyInput(settings.apiKey);
-    setLanguage(settings.language);
-  }, [settings.apiKey, settings.language]);
+  }, [settings.apiKey]);
 
   const isConfigured = settings.apiKey.trim().length > 0;
-  const hasUnsavedChanges =
-    apiKeyInput.trim() !== settings.apiKey.trim() || language !== settings.language;
+  const hasUnsavedKey = apiKeyInput.trim() !== settings.apiKey.trim();
 
-  const handleSave = async (e?: React.FormEvent) => {
+  const applyPartial = async (patch: Partial<AppSettings>, toastText?: string) => {
+    const next: AppSettings = { ...settings, ...patch };
+    try {
+      await onSaveSettings(next);
+      if (toastText) onNotify('success', toastText);
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Failed to update settings.',
+      );
+    }
+  };
+
+  const handleSaveKey = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setIsSaving(true);
     setTestStatus(null);
-    const next: AppSettings = {
-      apiKey: apiKeyInput.trim(),
-      language,
-    };
+    const cleaned = apiKeyInput.trim();
     try {
-      await saveSettings(next);
-      onSettingsSaved(next);
+      await onSaveSettings({ ...settings, apiKey: cleaned });
       onNotify(
         'success',
-        next.apiKey
-          ? 'Settings saved locally.'
-          : 'Settings saved (API key cleared).',
+        cleaned ? 'API key saved locally.' : 'API key cleared.',
       );
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Failed to save settings.',
+        err instanceof Error ? err.message : 'Failed to save API key.',
       );
     } finally {
       setIsSaving(false);
-    }
-  };
-
-  const handleLanguageChange = async (nextLang: LanguageOption) => {
-    setLanguage(nextLang);
-    const next: AppSettings = {
-      apiKey: settings.apiKey,
-      language: nextLang,
-    };
-    try {
-      await saveSettings(next);
-      onSettingsSaved(next);
-      onNotify('success', `Default language: ${LANGUAGE_LABELS[nextLang]}`);
-    } catch (err) {
-      onNotify(
-        'error',
-        err instanceof Error ? err.message : 'Failed to update language.',
-      );
-    }
-  };
-
-  const handleClearKey = async () => {
-    setApiKeyInput('');
-    setTestStatus(null);
-    const next: AppSettings = { apiKey: '', language };
-    try {
-      await saveSettings(next);
-      onSettingsSaved(next);
-      onNotify('info', 'API key removed from local storage.');
-    } catch (err) {
-      onNotify(
-        'error',
-        err instanceof Error ? err.message : 'Failed to clear API key.',
-      );
     }
   };
 
@@ -126,10 +124,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setIsTesting(true);
     setTestStatus(null);
     try {
-      await testGeminiConnection(keyToTest);
+      await testGeminiConnection(keyToTest, settings.model);
       setTestStatus({
         kind: 'ok',
-        message: 'Connected to Gemini 2.5 Flash successfully!',
+        message: `Connected to ${settings.model} successfully!`,
       });
       onNotify('success', 'Gemini API connection verified!');
     } catch (err) {
@@ -144,12 +142,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   };
 
+  const openChromeShortcuts = () => {
+    chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }).catch(() => {
+      onNotify('info', 'Open chrome://extensions/shortcuts to customize hotkeys.');
+    });
+  };
+
+  const totalActions = stats.chats + stats.snaps + stats.studio;
+
   return (
-    <form
-      onSubmit={handleSave}
-      className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto px-3 py-3"
-    >
-      {/* Status Indicator */}
+    <div className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto px-3 py-3">
+      {/* Live API Status */}
       <div
         className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${
           isConfigured
@@ -176,10 +179,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 isConfigured ? 'text-emerald-200' : 'text-amber-200'
               }`}
             >
-              {isConfigured ? 'API Key Configured' : 'API Key Not Configured'}
+              {isConfigured ? 'Gemini Connected' : 'API Key Not Configured'}
             </div>
             <div className="text-[10.5px] text-slate-400">
-              Model: <span className="font-mono text-slate-300">gemini-2.5-flash</span>
+              Active model:{' '}
+              <span className="font-mono text-slate-200">{settings.model}</span>
             </div>
           </div>
         </div>
@@ -188,21 +192,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         )}
       </div>
 
-      {/* API Key card */}
-      <div className="glass-card space-y-2.5 rounded-xl p-3">
+      {/* API Key form */}
+      <form onSubmit={handleSaveKey} className="glass-card space-y-2.5 rounded-xl p-3">
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="gemini-api-key"
             className="flex items-center gap-1.5 text-xs font-semibold text-slate-100"
           >
-            <KeyRound className="h-3.5 w-3.5 text-cyan-300" />
+            <KeyRound className="h-3.5 w-3.5 accent-text" />
             <span>Gemini API Key</span>
           </label>
           <a
             href="https://aistudio.google.com/app/apikey"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[10.5px] font-medium text-cyan-300 hover:text-cyan-200 hover:underline"
+            className="accent-text inline-flex items-center gap-1 text-[10.5px] font-medium hover:underline"
           >
             <span>Get key</span>
             <ExternalLink className="h-2.5 w-2.5" />
@@ -237,21 +241,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <button
             type="submit"
             disabled={isSaving}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-400 to-indigo-500 px-3 py-2 text-xs font-bold text-slate-950 transition-all hover:brightness-110 disabled:opacity-60"
+            className="accent-btn flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold"
           >
             {isSaving ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Save className="h-3.5 w-3.5" />
             )}
-            <span>{hasUnsavedChanges ? 'Save Changes' : 'Save API Key'}</span>
+            <span>{hasUnsavedKey ? 'Save Key' : 'Saved'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void handleTest()}
             disabled={isTesting || !apiKeyInput.trim()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-cyan-400/40 hover:bg-cyan-500/10 hover:text-cyan-100 disabled:opacity-45"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.1] disabled:opacity-45"
           >
             {isTesting ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -264,7 +268,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           {isConfigured && (
             <button
               type="button"
-              onClick={() => void handleClearKey()}
+              onClick={() => {
+                setApiKeyInput('');
+                setTestStatus(null);
+                void applyPartial({ apiKey: '' }, 'API key removed.');
+              }}
               title="Remove saved API key"
               className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-400 transition-colors hover:border-rose-400/35 hover:bg-rose-500/10 hover:text-rose-300"
             >
@@ -284,9 +292,55 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             {testStatus.message}
           </div>
         )}
+      </form>
+
+      {/* AI Model Selector */}
+      <div className="glass-card space-y-2 rounded-xl p-3">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+          <Cpu className="h-3.5 w-3.5 accent-text" />
+          <span>Gemini Model</span>
+        </div>
+        <div className="space-y-1.5">
+          {MODEL_OPTIONS.map((m) => {
+            const active = settings.model === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() =>
+                  void applyPartial(
+                    { model: m.id as GeminiModelId },
+                    `Switched to ${m.label}`,
+                  )
+                }
+                className={`w-full rounded-xl border px-3 py-2 text-left transition-all ${
+                  active
+                    ? 'accent-pill-active'
+                    : 'border-white/[0.08] bg-white/[0.025] hover:border-white/20 hover:bg-white/[0.05]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-semibold text-slate-100">
+                    {m.label}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
+                      active
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white/[0.06] text-slate-400'
+                    }`}
+                  >
+                    {m.badge}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-slate-400">{m.desc}</p>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Language preference card */}
+      {/* Default Explanation Language */}
       <div className="glass-card space-y-2 rounded-xl p-3">
         <label
           htmlFor="default-language"
@@ -295,14 +349,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <Globe2 className="h-3.5 w-3.5 text-indigo-300" />
           <span>Default Explanation Language</span>
         </label>
-        <p className="text-[11px] leading-relaxed text-slate-400">
-          Used for Chat replies, Highlight-to-Explain, and Snap Vision analysis.
-        </p>
         <select
           id="default-language"
-          value={language}
-          onChange={(e) => void handleLanguageChange(e.target.value as LanguageOption)}
-          className="glass-input w-full rounded-xl px-3 py-2.5 text-[12.5px] font-medium text-slate-100"
+          value={settings.language}
+          onChange={(e) => {
+            const lang = e.target.value as LanguageOption;
+            void applyPartial(
+              { language: lang },
+              `Language: ${LANGUAGE_LABELS[lang]}`,
+            );
+          }}
+          className="glass-input w-full rounded-xl px-3 py-2 text-[12.5px] font-medium text-slate-100"
         >
           {LANGUAGE_OPTIONS.map((opt) => (
             <option key={opt} value={opt} className="bg-[#131A2A] text-slate-100">
@@ -312,26 +369,133 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </select>
       </div>
 
-      {/* Privacy notice */}
-      <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.025] p-3">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-cyan-300" />
-        <div className="space-y-1 text-[11px] leading-relaxed text-slate-400">
-          <p className="font-semibold text-slate-200">Stored Locally & Private</p>
-          <p>
-            Your API key is saved only inside{' '}
-            <code className="rounded bg-white/[0.06] px-1 py-0.5 text-[10.5px] text-cyan-200">
-              chrome.storage.local
-            </code>{' '}
-            on this device and is never sent to any third-party server other than
-            the official Google Gemini API.
-          </p>
+      {/* Appearance: Accent Theme & Text Size */}
+      <div className="glass-card space-y-3 rounded-xl p-3">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <Palette className="h-3.5 w-3.5 accent-text" />
+            <span>Theme Accent</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {ACCENT_OPTIONS.map((opt) => {
+              const active = settings.accent === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => void applyPartial({ accent: opt.id })}
+                  className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2 transition-all ${
+                    active
+                      ? 'accent-pill-active'
+                      : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20'
+                  }`}
+                >
+                  <span
+                    className={`h-4 w-full rounded-full bg-gradient-to-r ${opt.swatch}`}
+                  />
+                  <span className="text-[10px] font-semibold text-slate-200">
+                    {opt.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <Type className="h-3.5 w-3.5 accent-text" />
+            <span>Reading Text Size</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {DENSITY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => void applyPartial({ density: opt.id })}
+                className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-all ${
+                  settings.density === opt.id
+                    ? 'accent-pill-active'
+                    : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Brand footer */}
-      <div className="mt-auto pt-2 text-center text-[10.5px] text-slate-500">
-        SideLens AI v1.0.0 • See, Understand & Polish Anything on the Web.
+      {/* Shortcut + Local Usage Stats */}
+      <div className="glass-card space-y-2.5 rounded-xl p-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <Keyboard className="h-3.5 w-3.5 accent-text" />
+            <span>Quick Shortcut</span>
+          </div>
+          <button
+            type="button"
+            onClick={openChromeShortcuts}
+            className="accent-text text-[10.5px] font-medium hover:underline"
+          >
+            Customize
+          </button>
+        </div>
+        <div className="flex items-center justify-between rounded-lg border border-white/[0.07] bg-white/[0.025] px-2.5 py-2 text-[11px]">
+          <span className="text-slate-300">Toggle SideLens AI</span>
+          <kbd className="rounded border border-white/15 bg-black/40 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-slate-100">
+            Alt+Shift+S
+          </kbd>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.025] py-2">
+            <div className="text-sm font-bold tabular-nums text-slate-100">
+              {stats.chats}
+            </div>
+            <div className="text-[9.5px] text-slate-400">Chats</div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.025] py-2">
+            <div className="text-sm font-bold tabular-nums text-slate-100">
+              {stats.snaps}
+            </div>
+            <div className="text-[9.5px] text-slate-400">Snaps</div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.025] py-2">
+            <div className="text-sm font-bold tabular-nums text-slate-100">
+              {stats.studio}
+            </div>
+            <div className="text-[9.5px] text-slate-400">Studio</div>
+          </div>
+        </div>
+
+        {totalActions > 0 && (
+          <button
+            type="button"
+            onClick={() => void onClearHistoryAndStats()}
+            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] py-1.5 text-[10.5px] font-medium text-slate-400 transition-colors hover:border-rose-400/35 hover:bg-rose-500/10 hover:text-rose-300"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>Clear Chat, History & Stats</span>
+          </button>
+        )}
       </div>
-    </form>
+
+      {/* Privacy footer */}
+      <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 accent-text" />
+        <p className="text-[10.5px] leading-relaxed text-slate-400">
+          Your API key, chat history, and preferences stay strictly inside{' '}
+          <code className="rounded bg-white/[0.06] px-1 py-0.5 text-[10px] accent-text">
+            chrome.storage.local
+          </code>{' '}
+          on this device. Requests go directly to the official Google Gemini API.
+        </p>
+      </div>
+
+      <div className="pb-1 text-center text-[10px] text-slate-500">
+        SideLens AI v2.0.0 • See, Understand, Translate & Polish
+      </div>
+    </div>
   );
 };
