@@ -9,20 +9,30 @@ import {
   KeyRound,
   Keyboard,
   Loader2,
+  Mic,
   Palette,
+  Play,
   Save,
   ShieldCheck,
   Trash2,
   Type,
+  Volume2,
   Wifi,
 } from 'lucide-react';
 import { GeminiError, testGeminiConnection } from '../../../utils/gemini';
 import {
+  canSpeak,
+  loadAvailableVoices,
+  speakWithOptions,
+} from '../../../utils/speech';
+import {
   LANGUAGE_LABELS,
   MODEL_OPTIONS,
+  SPEECH_RATES,
   type AppSettings,
   type GeminiModelId,
   type LanguageOption,
+  type MicLanguage,
   type TextDensity,
   type ThemeAccent,
   type UsageStats,
@@ -65,6 +75,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [showKey, setShowKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [testStatus, setTestStatus] = useState<{
     kind: 'ok' | 'err';
     message: string;
@@ -74,8 +85,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setApiKeyInput(settings.apiKey);
   }, [settings.apiKey]);
 
+  useEffect(() => {
+    let active = true;
+    loadAvailableVoices().then((loaded) => {
+      if (!active) return;
+      // Sort Sinhala & English voices to the top for convenience.
+      const sorted = [...loaded].sort((a, b) => {
+        const rank = (v: SpeechSynthesisVoice) => {
+          const lang = v.lang.toLowerCase();
+          if (lang.startsWith('si')) return 0;
+          if (lang === 'en-us' || lang === 'en-gb') return 1;
+          if (lang.startsWith('en')) return 2;
+          return 3;
+        };
+        const diff = rank(a) - rank(b);
+        return diff !== 0 ? diff : a.name.localeCompare(b.name);
+      });
+      setVoices(sorted);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const isConfigured = settings.apiKey.trim().length > 0;
   const hasUnsavedKey = apiKeyInput.trim() !== settings.apiKey.trim();
+  const hasSinhalaVoice = voices.some((v) =>
+    v.lang.toLowerCase().startsWith('si'),
+  );
 
   const applyPartial = async (patch: Partial<AppSettings>, toastText?: string) => {
     const next: AppSettings = { ...settings, ...patch };
@@ -97,10 +134,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const cleaned = apiKeyInput.trim();
     try {
       await onSaveSettings({ ...settings, apiKey: cleaned });
-      onNotify(
-        'success',
-        cleaned ? 'API key saved locally.' : 'API key cleared.',
-      );
+      onNotify('success', cleaned ? 'API key saved locally.' : 'API key cleared.');
     } catch (err) {
       onNotify(
         'error',
@@ -140,6 +174,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     } finally {
       setIsTesting(false);
     }
+  };
+
+  const handleTestVoice = () => {
+    const sampleText =
+      settings.language === 'Sinhala' && hasSinhalaVoice
+        ? 'ආයුබෝවන්! SideLens AI හඬ සැකසීම සාර්ථකයි.'
+        : 'Hello! Your SideLens AI voice settings are working great.';
+    void speakWithOptions({
+      id: 'settings-voice-test',
+      text: sampleText,
+      language:
+        settings.language === 'Sinhala' && hasSinhalaVoice
+          ? 'Sinhala'
+          : 'English',
+      preferredVoiceName: settings.voiceName,
+      rate: settings.speechRate,
+      label: 'Voice Preview',
+      onFallbackWarning: (msg) => onNotify('info', msg),
+    }).then((ok) => {
+      if (!ok) onNotify('error', 'Voice preview failed on this device.');
+    });
   };
 
   const openChromeShortcuts = () => {
@@ -294,6 +349,152 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         )}
       </form>
 
+      {/* Voice & Audio Suite */}
+      {canSpeak() && (
+        <div className="glass-card space-y-2.5 rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+              <Volume2 className="h-3.5 w-3.5 accent-text" />
+              <span>Voice & Dictation</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleTestVoice}
+              className="accent-pill-active inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+            >
+              <Play className="h-2.5 w-2.5 fill-current" />
+              <span>Test Voice</span>
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="voice-picker"
+              className="block text-[10.5px] font-medium text-slate-400"
+            >
+              Preferred Speaker Voice
+            </label>
+            <select
+              id="voice-picker"
+              value={settings.voiceName}
+              onChange={(e) =>
+                void applyPartial({ voiceName: e.target.value }, 'Voice updated.')
+              }
+              className="glass-input w-full rounded-xl px-2.5 py-2 text-[11.5px] text-slate-100"
+            >
+              <option value="" className="bg-[#131A2A]">
+                Auto (Smart English / Sinhala)
+              </option>
+              {voices.map((v) => (
+                <option
+                  key={v.voiceURI}
+                  value={v.voiceURI}
+                  className="bg-[#131A2A]"
+                >
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+            {!hasSinhalaVoice && (
+              <p className="text-[10px] leading-snug text-amber-200/80">
+                No Sinhala OS voice detected — English voices work out of the box.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px]">
+              <span className="font-medium text-slate-400">Playback Speed</span>
+              <span className="font-mono font-semibold text-slate-200">
+                {settings.speechRate}x
+              </span>
+            </div>
+            <div className="grid grid-cols-6 gap-1">
+              {SPEECH_RATES.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => void applyPartial({ speechRate: rate })}
+                  className={`rounded-md border py-1 text-[10px] font-semibold tabular-nums transition-all ${
+                    settings.speechRate === rate
+                      ? 'accent-pill-active'
+                      : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between border-t border-white/[0.06] pt-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+              <Mic className="h-3.5 w-3.5 text-slate-400" />
+              <span>Mic Dictation Language</span>
+            </div>
+            <div className="flex gap-1">
+              {(
+                [
+                  { id: 'en-US', label: 'EN' },
+                  { id: 'si-LK', label: 'සිංහල' },
+                ] as ReadonlyArray<{ id: MicLanguage; label: string }>
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    void applyPartial(
+                      { micLanguage: item.id },
+                      `Mic set to ${item.label}`,
+                    )
+                  }
+                  className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition-all ${
+                    settings.micLanguage === item.id
+                      ? 'accent-pill-active'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              void applyPartial(
+                { autoSpeak: !settings.autoSpeak },
+                !settings.autoSpeak ? 'Auto-read enabled.' : 'Auto-read disabled.',
+              )
+            }
+            className="flex w-full items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05]"
+          >
+            <div>
+              <div className="text-[11px] font-semibold text-slate-200">
+                Auto-Read AI Replies
+              </div>
+              <div className="text-[9.5px] text-slate-400">
+                Speak every new Chat & Studio response automatically
+              </div>
+            </div>
+            <span
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                settings.autoSpeak
+                  ? 'accent-pill-active border'
+                  : 'border-white/15 bg-white/10'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                  settings.autoSpeak ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* AI Model Selector */}
       <div className="glass-card space-y-2 rounded-xl p-3">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
@@ -369,7 +570,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </select>
       </div>
 
-      {/* Appearance: Accent Theme & Text Size */}
+      {/* Appearance */}
       <div className="glass-card space-y-3 rounded-xl p-3">
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
@@ -426,7 +627,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       </div>
 
-      {/* Shortcut + Local Usage Stats */}
+      {/* Shortcut + Stats */}
       <div className="glass-card space-y-2.5 rounded-xl p-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
@@ -485,7 +686,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       <div className="flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 accent-text" />
         <p className="text-[10.5px] leading-relaxed text-slate-400">
-          Your API key, chat history, and preferences stay strictly inside{' '}
+          Your API key, chat history, prompts, and preferences stay strictly inside{' '}
           <code className="rounded bg-white/[0.06] px-1 py-0.5 text-[10px] accent-text">
             chrome.storage.local
           </code>{' '}
@@ -494,7 +695,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       </div>
 
       <div className="pb-1 text-center text-[10px] text-slate-500">
-        SideLens AI v2.0.0 • See, Understand, Translate & Polish
+        SideLens AI v1.0.0 • See, Understand, Translate & Polish
       </div>
     </div>
   );
