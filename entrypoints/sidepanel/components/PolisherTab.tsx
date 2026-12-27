@@ -1,31 +1,94 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
+  History,
   KeyRound,
+  Languages,
   Loader2,
+  Reply,
   RotateCcw,
   Sparkles,
+  Trash2,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
-import { GeminiError, polishToEnglish } from '../../../utils/gemini';
-import type { PolishTone } from '../../../utils/types';
+import {
+  GeminiError,
+  generateSmartReply,
+  polishToEnglish,
+  translateText,
+} from '../../../utils/gemini';
+import { canSpeak, speakText, stopSpeaking } from '../../../utils/speech';
+import {
+  LANGUAGE_LABELS,
+  type LanguageOption,
+  type PolishTone,
+  type ReplyIntent,
+  type StudioHistoryItem,
+  type StudioMode,
+  type TranslationStyle,
+} from '../../../utils/types';
 import { CopyButton } from './CopyButton';
 import { SkeletonCard } from './SkeletonCard';
 
 interface PolisherTabProps {
   hasApiKey: boolean;
+  defaultLanguage: LanguageOption;
+  prefillText: string | null;
+  history: StudioHistoryItem[];
+  onConsumePrefill: () => void;
+  onAddHistory: (item: StudioHistoryItem) => void;
+  onClearHistory: () => void;
   onGoToSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }
 
-const TONES: ReadonlyArray<{ id: PolishTone; desc: string }> = [
-  { id: 'Professional', desc: 'Clear & workplace-ready' },
-  { id: 'Friendly/Casual', desc: 'Warm & relaxed' },
-  { id: 'Formal Email', desc: 'Polite & structured' },
-  { id: 'Grammar Fix Only', desc: 'Clean fix, same voice' },
+const STUDIO_MODES: ReadonlyArray<{
+  id: StudioMode;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'translate', label: 'Translate', Icon: Languages },
+  { id: 'polish', label: 'Polish EN', Icon: Wand2 },
+  { id: 'reply', label: 'Reply', Icon: Reply },
 ];
 
-const EXAMPLES = [
+const POLISH_TONES: ReadonlyArray<{ id: PolishTone; desc: string }> = [
+  { id: 'Professional', desc: 'Workplace-ready' },
+  { id: 'Friendly/Casual', desc: 'Warm & relaxed' },
+  { id: 'Formal Email', desc: 'Polite & formal' },
+  { id: 'Short & Punchy', desc: 'Direct for chats' },
+  { id: 'Confident', desc: 'Clear & assertive' },
+  { id: 'Grammar Fix Only', desc: 'Keep your voice' },
+];
+
+const TRANSLATION_STYLES: TranslationStyle[] = ['Natural', 'Formal', 'Casual'];
+
+const REPLY_INTENTS: ReplyIntent[] = [
+  'Accept / Agree',
+  'Polite Decline',
+  'Ask for Details',
+  'Quick Acknowledge',
+  'Follow Up',
+  'Custom',
+];
+
+const QUICK_PAIRS: ReadonlyArray<{
+  label: string;
+  from: LanguageOption | 'Auto';
+  to: LanguageOption;
+}> = [
+  { label: 'EN → සිංහල', from: 'English', to: 'Sinhala' },
+  { label: 'EN → Singlish', from: 'English', to: 'Singlish' },
+  { label: 'සිංහල → EN', from: 'Sinhala', to: 'English' },
+  { label: 'Singlish → EN', from: 'Singlish', to: 'English' },
+];
+
+const POLISH_EXAMPLES = [
   {
     label: 'Casual Singlish',
     text: 'machan mata heta enna wenne na podi wadak watuna, monday set wemu neda?',
@@ -40,23 +103,112 @@ const EXAMPLES = [
   },
 ] as const;
 
+const TRANSLATE_EXAMPLES: ReadonlyArray<{
+  label: string;
+  text: string;
+  from: LanguageOption | 'Auto';
+  to: LanguageOption;
+}> = [
+  {
+    label: 'EN → සිංහල',
+    text: 'Please let me know if you are available for a quick sync tomorrow afternoon.',
+    from: 'English',
+    to: 'Sinhala',
+  },
+  {
+    label: 'EN → Singlish',
+    text: "Don't worry about the delay, we can review the final draft together on Monday.",
+    from: 'English',
+    to: 'Singlish',
+  },
+  {
+    label: 'සිංහල → EN',
+    text: 'මේ ව්‍යාපෘතියේ මූලික වැඩ කටයුතු අද සවස වන විට අවසන් කළ හැක.',
+    from: 'Sinhala',
+    to: 'English',
+  },
+];
+
+const ALL_LANGS: LanguageOption[] = ['English', 'Sinhala', 'Singlish'];
+
 export const PolisherTab: React.FC<PolisherTabProps> = ({
   hasApiKey,
+  defaultLanguage,
+  prefillText,
+  history,
+  onConsumePrefill,
+  onAddHistory,
+  onClearHistory,
   onGoToSettings,
   onNotify,
 }) => {
+  const [mode, setMode] = useState<StudioMode>('translate');
   const [input, setInput] = useState('');
-  const [tone, setTone] = useState<PolishTone>('Professional');
   const [output, setOutput] = useState('');
-  const [lastTone, setLastTone] = useState<PolishTone | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [outputMeta, setOutputMeta] = useState('');
+  const [outputLang, setOutputLang] = useState<LanguageOption>('Sinhala');
   const [errorMsg, setErrorMsg] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  // Translate state
+  const [fromLang, setFromLang] = useState<LanguageOption | 'Auto'>('Auto');
+  const [toLang, setToLang] = useState<LanguageOption>('Sinhala');
+  const [transStyle, setTransStyle] = useState<TranslationStyle>('Natural');
+
+  // Polish state
+  const [tone, setTone] = useState<PolishTone>('Professional');
+
+  // Smart Reply state
+  const [replyIntent, setReplyIntent] = useState<ReplyIntent>('Accept / Agree');
+  const [replyNote, setReplyNote] = useState('');
+  const [replyLang, setReplyLang] = useState<LanguageOption>(defaultLanguage);
+
   const abortRef = useRef<AbortController | null>(null);
 
-  const handlePolish = async (overrideInput?: string, overrideTone?: PolishTone) => {
-    const sourceText = (overrideInput ?? input).trim();
-    const targetTone = overrideTone ?? tone;
+  useEffect(() => {
+    setReplyLang(defaultLanguage);
+  }, [defaultLanguage]);
 
+  useEffect(() => {
+    if (prefillText) {
+      setMode('translate');
+      setInput(prefillText);
+      setOutput('');
+      setErrorMsg('');
+      onConsumePrefill();
+    }
+  }, [onConsumePrefill, prefillText]);
+
+  useEffect(() => {
+    return () => stopSpeaking();
+  }, []);
+
+  const wordCount = input.trim() ? input.trim().split(/\s+/).length : 0;
+
+  const handleSwapLanguages = () => {
+    const nextFrom: LanguageOption | 'Auto' = toLang;
+    const nextTo: LanguageOption =
+      fromLang === 'Auto'
+        ? toLang === 'English'
+          ? 'Sinhala'
+          : 'English'
+        : fromLang;
+
+    setFromLang(nextFrom);
+    setToLang(nextTo);
+
+    if (output) {
+      const prevOutput = output;
+      setInput(prevOutput);
+      setOutput('');
+      setOutputMeta('');
+    }
+  };
+
+  const handleRun = async () => {
+    const sourceText = input.trim();
     if (!sourceText || isLoading) return;
     if (!hasApiKey) {
       onNotify('error', 'Please add your Gemini API key in Settings first.');
@@ -68,24 +220,66 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    stopSpeaking();
+    setIsSpeaking(false);
     setIsLoading(true);
     setErrorMsg('');
     setOutput('');
 
     try {
-      const polished = await polishToEnglish({
+      let result = '';
+      let meta = '';
+      let lang: LanguageOption = 'English';
+
+      if (mode === 'translate') {
+        result = await translateText({
+          input: sourceText,
+          from: fromLang,
+          to: toLang,
+          style: transStyle,
+          signal: controller.signal,
+        });
+        meta = `${fromLang === 'Auto' ? 'Auto' : fromLang} → ${LANGUAGE_LABELS[toLang]} • ${transStyle}`;
+        lang = toLang;
+      } else if (mode === 'polish') {
+        result = await polishToEnglish({
+          input: sourceText,
+          tone,
+          signal: controller.signal,
+        });
+        meta = `Polished • ${tone}`;
+        lang = 'English';
+      } else {
+        result = await generateSmartReply({
+          incomingMessage: sourceText,
+          intent: replyIntent,
+          customNote: replyNote,
+          tone,
+          language: replyLang,
+          signal: controller.signal,
+        });
+        meta = `Reply • ${replyIntent} • ${replyLang}`;
+        lang = replyLang;
+      }
+
+      setOutput(result);
+      setOutputMeta(meta);
+      setOutputLang(lang);
+
+      onAddHistory({
+        id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        mode,
+        meta,
         input: sourceText,
-        tone: targetTone,
-        signal: controller.signal,
+        output: result,
+        timestamp: Date.now(),
       });
-      setOutput(polished);
-      setLastTone(targetTone);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const message =
         err instanceof GeminiError || err instanceof Error
           ? err.message
-          : 'Failed to polish text.';
+          : 'Request failed. Please try again.';
       setErrorMsg(message);
       onNotify('error', message);
     } finally {
@@ -93,12 +287,38 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
     }
   };
 
+  const handleToggleSpeak = () => {
+    if (!output) return;
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      return;
+    }
+    const ok = speakText(output, outputLang, () => setIsSpeaking(false));
+    if (ok) setIsSpeaking(true);
+    else onNotify('info', 'Text-to-speech is not available on this device.');
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      void handlePolish();
+      void handleRun();
     }
   };
+
+  const primaryBtnLabel =
+    mode === 'translate'
+      ? `Translate to ${toLang === 'Sinhala' ? 'සිංහල' : toLang}`
+      : mode === 'polish'
+        ? 'Polish to English'
+        : 'Generate Smart Reply';
+
+  const loadingLabel =
+    mode === 'translate'
+      ? `Translating into ${LANGUAGE_LABELS[toLang]}...`
+      : mode === 'polish'
+        ? `Polishing in ${tone} tone...`
+        : `Drafting ${replyLang} reply...`;
 
   return (
     <div className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto px-3 py-3">
@@ -110,7 +330,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         >
           <span className="flex items-center gap-2">
             <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-            <span>Add your Gemini API key to polish text.</span>
+            <span>Add your Gemini API key to use the Studio.</span>
           </span>
           <span className="shrink-0 font-semibold text-amber-300 underline">
             Setup
@@ -118,33 +338,135 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         </button>
       )}
 
-      {/* Header mini-card */}
-      <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-500/20 to-indigo-500/25 text-cyan-300">
-          <Wand2 className="h-4 w-4" />
-        </div>
-        <div className="min-w-0">
-          <h2 className="text-xs font-semibold text-slate-100">
-            Singlish / Sinhala → English Polisher
-          </h2>
-          <p className="text-[10.5px] text-slate-400">
-            Instant, natural English tailored to your tone.
-          </p>
-        </div>
+      {/* 3-Mode Studio Switcher */}
+      <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-[#070A12]/80 p-1">
+        {STUDIO_MODES.map(({ id, label, Icon }) => {
+          const active = mode === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setMode(id);
+                setErrorMsg('');
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-all ${
+                active
+                  ? 'accent-pill-active border'
+                  : 'border border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${active ? 'accent-text' : ''}`} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Input textarea */}
+      {/* Mode-specific controls above input */}
+      {mode === 'translate' && (
+        <div className="glass-card space-y-2 rounded-xl p-2.5 animate-fade-up">
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Source language"
+              value={fromLang}
+              onChange={(e) => setFromLang(e.target.value as LanguageOption | 'Auto')}
+              className="glass-input min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold text-slate-100"
+            >
+              <option value="Auto" className="bg-[#131A2A]">
+                Auto Detect
+              </option>
+              {ALL_LANGS.map((l) => (
+                <option key={l} value={l} className="bg-[#131A2A]">
+                  {LANGUAGE_LABELS[l]}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleSwapLanguages}
+              title="Swap languages"
+              className="accent-pill-active flex h-[32px] w-[32px] shrink-0 items-center justify-center rounded-lg border transition-transform hover:rotate-180"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 accent-text" />
+            </button>
+
+            <select
+              aria-label="Target language"
+              value={toLang}
+              onChange={(e) => setToLang(e.target.value as LanguageOption)}
+              className="glass-input min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold text-slate-100"
+            >
+              {ALL_LANGS.map((l) => (
+                <option key={l} value={l} className="bg-[#131A2A]">
+                  {LANGUAGE_LABELS[l]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            {QUICK_PAIRS.map((pair) => {
+              const active = fromLang === pair.from && toLang === pair.to;
+              return (
+                <button
+                  key={pair.label}
+                  type="button"
+                  onClick={() => {
+                    setFromLang(pair.from);
+                    setToLang(pair.to);
+                  }}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-all ${
+                    active
+                      ? 'accent-pill-active'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:border-white/25 hover:text-slate-100'
+                  }`}
+                >
+                  {pair.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between border-t border-white/[0.06] pt-2">
+            <span className="text-[10.5px] text-slate-400">Style</span>
+            <div className="flex gap-1">
+              {TRANSLATION_STYLES.map((style) => (
+                <button
+                  key={style}
+                  type="button"
+                  onClick={() => setTransStyle(style)}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    transStyle === style
+                      ? 'accent-pill-active border'
+                      : 'border border-transparent bg-white/[0.04] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {style}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Input */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <label
-            htmlFor="polisher-input"
+            htmlFor="studio-input"
             className="text-[11px] font-medium text-slate-300"
           >
-            Your Message
+            {mode === 'translate'
+              ? 'Text to Translate'
+              : mode === 'polish'
+                ? 'Your Draft (Singlish / Sinhala / Rough EN)'
+                : 'Message You Received'}
           </label>
           <div className="flex items-center gap-2">
-            <span className="text-[10.5px] tabular-nums text-slate-500">
-              {input.length} chars
+            <span className="text-[10px] tabular-nums text-slate-500">
+              {wordCount}w • {input.length}c
             </span>
             {input && (
               <button
@@ -162,92 +484,180 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
             )}
           </div>
         </div>
+
         <textarea
-          id="polisher-input"
-          rows={5}
+          id="studio-input"
+          rows={4}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Type in Singlish, Sinhala, or rough English (e.g., 'machan mata heta enna wenne na podi wadak watuna')..."
-          className="glass-input slim-scroll w-full resize-y min-h-[112px] rounded-xl px-3 py-2.5 text-[12.5px] leading-relaxed text-slate-100 placeholder:text-slate-500"
+          placeholder={
+            mode === 'translate'
+              ? 'Type or paste English, Sinhala (සිංහල), or Singlish...'
+              : mode === 'polish'
+                ? "Type in Singlish, Sinhala, or rough English (e.g., 'machan mata heta enna wenne na podi wadak watuna')..."
+                : 'Paste the email, WhatsApp, or Slack message you want to reply to...'
+          }
+          className="glass-input slim-scroll min-h-[104px] w-full resize-y rounded-xl px-3 py-2.5 text-[12.5px] leading-relaxed text-slate-100 placeholder:text-slate-500"
         />
-        {!input && (
+
+        {!input && mode === 'polish' && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500">
               Try:
             </span>
-            {EXAMPLES.map((example) => (
+            {POLISH_EXAMPLES.map((ex) => (
               <button
-                key={example.label}
+                key={ex.label}
                 type="button"
-                onClick={() => setInput(example.text)}
-                className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10.5px] text-slate-300 transition-colors hover:border-cyan-400/35 hover:bg-cyan-500/10 hover:text-cyan-200"
+                onClick={() => setInput(ex.text)}
+                className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
               >
-                {example.label}
+                {ex.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {!input && mode === 'translate' && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500">
+              Try:
+            </span>
+            {TRANSLATE_EXAMPLES.map((ex) => (
+              <button
+                key={ex.label}
+                type="button"
+                onClick={() => {
+                  setFromLang(ex.from);
+                  setToLang(ex.to);
+                  setInput(ex.text);
+                }}
+                className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-slate-300 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
+              >
+                {ex.label}
               </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* Tone selector pills */}
-      <div className="space-y-1.5">
-        <span className="block text-[11px] font-medium text-slate-300">
-          Select Tone
-        </span>
-        <div className="grid grid-cols-2 gap-1.5">
-          {TONES.map((item) => {
-            const active = tone === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTone(item.id)}
-                className={`rounded-xl border px-2.5 py-2 text-left transition-all ${
-                  active
-                    ? 'border-cyan-400/55 bg-gradient-to-br from-cyan-500/20 to-indigo-500/18 shadow-[0_0_16px_rgba(34,211,238,0.12)]'
-                    : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
-                }`}
-              >
-                <div
-                  className={`text-[11.5px] font-semibold ${
-                    active ? 'text-cyan-100' : 'text-slate-200'
+      {/* Smart Reply Intent + Note */}
+      {mode === 'reply' && (
+        <div className="space-y-2 animate-fade-up">
+          <div className="space-y-1">
+            <span className="block text-[11px] font-medium text-slate-300">
+              Reply Intent
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {REPLY_INTENTS.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setReplyIntent(item)}
+                  className={`rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition-all ${
+                    replyIntent === item
+                      ? 'accent-pill-active'
+                      : 'border-white/10 bg-white/[0.03] text-slate-300 hover:border-white/25'
                   }`}
                 >
-                  {item.id}
-                </div>
-                <div className="text-[10px] text-slate-400">{item.desc}</div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      {/* Action button */}
+          <input
+            type="text"
+            value={replyNote}
+            onChange={(e) => setReplyNote(e.target.value)}
+            placeholder="Optional detail (e.g., 'mata friday free kiyanna')..."
+            className="glass-input w-full rounded-xl px-3 py-2 text-[12px] text-slate-100 placeholder:text-slate-500"
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-300">
+              Reply Language
+            </span>
+            <div className="flex gap-1">
+              {ALL_LANGS.map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  onClick={() => setReplyLang(l)}
+                  className={`rounded-md border px-2 py-1 text-[10.5px] font-semibold transition-all ${
+                    replyLang === l
+                      ? 'accent-pill-active'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {l === 'Sinhala' ? 'සිංහල' : l}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tone Selector Pills (Polish + Reply modes) */}
+      {(mode === 'polish' || mode === 'reply') && (
+        <div className="space-y-1.5 animate-fade-up">
+          <span className="block text-[11px] font-medium text-slate-300">
+            Select Tone
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {POLISH_TONES.map((item) => {
+              const active = tone === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTone(item.id)}
+                  className={`rounded-xl border px-2.5 py-2 text-left transition-all ${
+                    active
+                      ? 'accent-pill-active'
+                      : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <div
+                    className={`text-[11px] font-semibold ${
+                      active ? 'accent-text' : 'text-slate-200'
+                    }`}
+                  >
+                    {item.id}
+                  </div>
+                  <div className="text-[9.5px] text-slate-400">{item.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Primary Action */}
       <button
         type="button"
         disabled={!input.trim() || isLoading}
-        onClick={() => void handlePolish()}
-        className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-indigo-500 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.22)] transition-all hover:brightness-110 disabled:opacity-40 disabled:shadow-none"
+        onClick={() => void handleRun()}
+        className="accent-btn flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold"
       >
         {isLoading ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Polishing...</span>
+            <span>Working...</span>
           </>
         ) : (
           <>
             <Sparkles className="h-4 w-4" />
-            <span>Polish to English</span>
-            <span className="ml-1 rounded bg-slate-950/15 px-1.5 py-0.5 text-[9.5px] font-semibold">
+            <span>{primaryBtnLabel}</span>
+            <span className="ml-1 rounded bg-black/15 px-1.5 py-0.5 text-[9.5px] font-semibold">
               Ctrl+↵
             </span>
           </>
         )}
       </button>
 
-      {/* Output area */}
-      {isLoading && <SkeletonCard label={`Rewriting in ${tone} tone...`} />}
+      {isLoading && <SkeletonCard label={loadingLabel} />}
 
       {errorMsg && !isLoading && (
         <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 p-3 text-xs leading-relaxed text-rose-100 animate-fade-up">
@@ -255,42 +665,133 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
         </div>
       )}
 
+      {/* Result Card */}
       {output && !isLoading && (
-        <div className="glass-card space-y-2.5 rounded-xl border-cyan-400/25 p-3 shadow-[0_0_24px_rgba(34,211,238,0.08)] animate-fade-up">
+        <div className="glass-card accent-ring space-y-2.5 rounded-xl p-3 animate-fade-up">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
-            <div className="flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span className="text-[11px] font-semibold text-slate-200">
-                Polished Result
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              <span className="truncate text-[10.5px] font-semibold text-slate-200">
+                {outputMeta || 'Result'}
               </span>
-              {lastTone && (
-                <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[9.5px] font-semibold text-indigo-200">
-                  {lastTone}
-                </span>
-              )}
             </div>
-            <button
-              type="button"
-              onClick={() => void handlePolish()}
-              title="Regenerate with selected tone"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Retry</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {canSpeak() && (
+                <button
+                  type="button"
+                  onClick={handleToggleSpeak}
+                  title={isSpeaking ? 'Stop reading' : 'Listen'}
+                  className={`rounded-md p-1 transition-colors ${
+                    isSpeaking
+                      ? 'bg-white/15 accent-text'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {isSpeaking ? (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleRun()}
+                title="Regenerate"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
-          <p className="select-text whitespace-pre-wrap break-words text-[13px] leading-relaxed text-slate-50">
+          <p className="select-text whitespace-pre-wrap break-words text-[13.5px] leading-[1.68] text-slate-50">
             {output}
           </p>
 
-          <CopyButton
-            text={output}
-            label="One-Click Copy"
-            copiedLabel="Copied!"
-            variant="prominent"
-            className="w-full"
-          />
+          <div className="flex gap-1.5">
+            <CopyButton
+              text={output}
+              label="One-Click Copy"
+              copiedLabel="Copied!"
+              variant="prominent"
+              className="flex-1"
+            />
+            {mode === 'translate' && (
+              <button
+                type="button"
+                onClick={handleSwapLanguages}
+                title="Send output back to input & swap"
+                className="inline-flex items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Recent Studio History */}
+      {history.length > 0 && (
+        <div className="glass-card overflow-hidden rounded-xl">
+          <button
+            type="button"
+            onClick={() => setShowHistory((prev) => !prev)}
+            className="flex w-full items-center justify-between px-3 py-2 text-[11px] font-semibold text-slate-300 transition-colors hover:bg-white/[0.04]"
+          >
+            <span className="flex items-center gap-1.5">
+              <History className="h-3.5 w-3.5 accent-text" />
+              <span>Recent History ({history.length})</span>
+            </span>
+            {showHistory ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
+
+          {showHistory && (
+            <div className="space-y-1.5 border-t border-white/[0.06] p-2">
+              {history.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg border border-white/[0.07] bg-white/[0.025] p-2 transition-colors hover:border-white/15"
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="truncate text-[9.5px] font-semibold uppercase tracking-wide accent-text">
+                      {item.meta}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode(item.mode);
+                          setInput(item.input);
+                          setOutput(item.output);
+                          setOutputMeta(item.meta);
+                        }}
+                        className="text-[10px] font-medium text-slate-400 hover:text-white"
+                      >
+                        Load
+                      </button>
+                      <CopyButton text={item.output} label="Copy" />
+                    </div>
+                  </div>
+                  <p className="line-clamp-2 text-[11.5px] leading-snug text-slate-200">
+                    {item.output}
+                  </p>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-[10.5px] font-medium text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-300"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Clear History</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
