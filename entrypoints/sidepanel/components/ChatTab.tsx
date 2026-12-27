@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Bookmark,
   Download,
   FileText,
   Globe,
@@ -18,29 +19,41 @@ import {
   X,
 } from 'lucide-react';
 import { fetchActivePageContent } from '../../../utils/chrome';
-import { canSpeak, speakText, stopSpeaking } from '../../../utils/speech';
+import {
+  canSpeak,
+  speakWithOptions,
+  stopSpeaking,
+  subscribeSpeechState,
+  type SpeechSnapshot,
+} from '../../../utils/speech';
 import {
   LANGUAGE_LABELS,
+  type AppSettings,
   type ChatMessage,
-  type LanguageOption,
   type PageContext,
+  type PromptTemplate,
 } from '../../../utils/types';
 import { CopyButton } from './CopyButton';
 import { MarkdownContent } from './MarkdownContent';
+import { PromptLibraryDrawer } from './PromptLibraryDrawer';
 import { SkeletonCard } from './SkeletonCard';
+import { VoiceMicButton } from './VoiceMicButton';
 
 interface ChatTabProps {
   messages: ChatMessage[];
   pageContext: PageContext | null;
   isLoading: boolean;
   hasApiKey: boolean;
-  language: LanguageOption;
+  settings: AppSettings;
+  customPrompts: PromptTemplate[];
   onAttachContext: (context: PageContext) => void;
   onClearContext: () => void;
   onSendMessage: (prompt: string, contextOverride?: PageContext) => void;
   onRegenerateLast: () => void;
   onStopGeneration: () => void;
   onClearChat: () => void;
+  onAddCustomPrompt: (title: string, prompt: string) => void;
+  onDeleteCustomPrompt: (id: string) => void;
   onSendToStudio: (text: string) => void;
   onGoToSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
@@ -84,22 +97,37 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   pageContext,
   isLoading,
   hasApiKey,
-  language,
+  settings,
+  customPrompts,
   onAttachContext,
   onClearContext,
   onSendMessage,
   onRegenerateLast,
   onStopGeneration,
   onClearChat,
+  onAddCustomPrompt,
+  onDeleteCustomPrompt,
   onSendToStudio,
   onGoToSettings,
   onNotify,
 }) => {
   const [input, setInput] = useState('');
+  const [interimText, setInterimText] = useState('');
   const [isCapturingPage, setIsCapturingPage] = useState(false);
-  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [showPrompts, setShowPrompts] = useState(false);
+  const [speech, setSpeech] = useState<SpeechSnapshot>({
+    status: 'idle',
+    activeId: null,
+    label: '',
+    rate: 1.0,
+    voiceLabel: '',
+  });
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    return subscribeSpeechState(setSpeech);
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -111,10 +139,6 @@ export const ChatTab: React.FC<ChatTabProps> = ({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
   }, [input]);
-
-  useEffect(() => {
-    return () => stopSpeaking();
-  }, []);
 
   const handleAnalyzePage = async () => {
     setIsCapturingPage(true);
@@ -148,6 +172,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
     const trimmed = input.trim();
     if (!trimmed || isLoading) return;
     setInput('');
+    setInterimText('');
     onSendMessage(trimmed);
   };
 
@@ -185,17 +210,23 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   };
 
   const handleToggleSpeak = (msg: ChatMessage) => {
-    if (speakingId === msg.id) {
+    if (speech.activeId === msg.id && speech.status !== 'idle') {
       stopSpeaking();
-      setSpeakingId(null);
       return;
     }
-    const ok = speakText(msg.content, language, () => setSpeakingId(null));
-    if (ok) {
-      setSpeakingId(msg.id);
-    } else {
-      onNotify('info', 'Text-to-speech is not available on this device.');
-    }
+    void speakWithOptions({
+      id: msg.id,
+      text: msg.content,
+      language: settings.language,
+      preferredVoiceName: settings.voiceName,
+      rate: settings.speechRate,
+      label: 'Chat Reply',
+      onFallbackWarning: (warning) => onNotify('info', warning),
+    }).then((ok) => {
+      if (!ok) {
+        onNotify('info', 'Text-to-speech is not available on this device.');
+      }
+    });
   };
 
   const handleExportMarkdown = () => {
@@ -298,7 +329,6 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                 type="button"
                 onClick={() => {
                   stopSpeaking();
-                  setSpeakingId(null);
                   onClearChat();
                 }}
                 title="Clear conversation"
@@ -334,7 +364,6 @@ export const ChatTab: React.FC<ChatTabProps> = ({
           </div>
         )}
 
-        {/* Quick action chips */}
         <div className="slim-scroll flex gap-1.5 overflow-x-auto pb-0.5">
           {QUICK_ACTIONS.map((action) => (
             <button
@@ -353,7 +382,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
       {/* Chat message area */}
       <div className="slim-scroll flex-1 overflow-y-auto px-3 py-3 space-y-3">
         {messages.length === 0 && !isLoading ? (
-          <div className="flex h-full min-h-[220px] flex-col items-center justify-center px-3 text-center">
+          <div className="flex h-full min-h-[210px] flex-col items-center justify-center px-3 text-center">
             <div className="accent-pill-active mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border">
               <Sparkles className="h-5 w-5 accent-text" />
             </div>
@@ -361,19 +390,22 @@ export const ChatTab: React.FC<ChatTabProps> = ({
               Ask Anything on This Page
             </h2>
             <p className="mt-1.5 max-w-[265px] text-[12px] leading-relaxed text-slate-400">
-              Attach the active page above, or highlight any text on the web →
-              right-click → <span className="accent-text font-medium">SideLens AI</span>{' '}
-              to explain, translate to <span className="text-slate-200">සිංහල</span>,
+              Attach the active page, speak with the mic, or right-click any text
+              → <span className="accent-text font-medium">SideLens AI</span> to
+              explain, translate to <span className="text-slate-200">සිංහල</span>,
               or polish instantly.
             </p>
             <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[10.5px] text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              <span>Replying in {LANGUAGE_LABELS[language]}</span>
+              <span>Replying in {LANGUAGE_LABELS[settings.language]}</span>
             </div>
           </div>
         ) : (
-          messages.map((msg) =>
-            msg.role === 'user' ? (
+          messages.map((msg) => {
+            const isMsgSpeaking =
+              speech.activeId === msg.id && speech.status !== 'idle';
+
+            return msg.role === 'user' ? (
               <div
                 key={msg.id}
                 className="flex flex-col items-end space-y-1.5 animate-fade-up"
@@ -441,14 +473,14 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                           <button
                             type="button"
                             onClick={() => handleToggleSpeak(msg)}
-                            title={speakingId === msg.id ? 'Stop reading' : 'Listen'}
+                            title={isMsgSpeaking ? 'Stop reading' : 'Listen aloud'}
                             className={`rounded-md p-1 transition-colors ${
-                              speakingId === msg.id
+                              isMsgSpeaking
                                 ? 'bg-white/15 accent-text'
                                 : 'text-slate-400 hover:bg-white/10 hover:text-slate-100'
                             }`}
                           >
-                            {speakingId === msg.id ? (
+                            {isMsgSpeaking ? (
                               <VolumeX className="h-3 w-3" />
                             ) : (
                               <Volume2 className="h-3 w-3" />
@@ -458,7 +490,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onSendToStudio(msg.content)}
-                          title="Send to Translator / Polisher"
+                          title="Send to Writing Studio"
                           className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
                         >
                           <ArrowRight className="h-3 w-3" />
@@ -486,20 +518,52 @@ export const ChatTab: React.FC<ChatTabProps> = ({
                   )}
                 </div>
               </div>
-            ),
-          )
+            );
+          })
         )}
 
         {isLoading && <SkeletonCard label="SideLens AI is thinking..." />}
         <div ref={bottomRef} />
       </div>
 
+      {/* Prompt Library Drawer */}
+      {showPrompts && (
+        <PromptLibraryDrawer
+          customPrompts={customPrompts}
+          onPickPrompt={(promptText) => {
+            setInput(promptText);
+            textareaRef.current?.focus();
+          }}
+          onAddCustomPrompt={onAddCustomPrompt}
+          onDeleteCustomPrompt={onDeleteCustomPrompt}
+          onClose={() => setShowPrompts(false)}
+        />
+      )}
+
       {/* Composer */}
       <form
         onSubmit={handleSubmit}
         className="shrink-0 border-t border-white/[0.06] bg-[#090D16]/90 p-2.5 backdrop-blur-md"
       >
-        <div className="flex items-end gap-2">
+        {interimText && (
+          <div className="mb-1.5 truncate rounded-lg border border-rose-400/25 bg-rose-500/10 px-2.5 py-1 text-[11px] italic text-rose-200 animate-fade-up">
+            Listening: {interimText}...
+          </div>
+        )}
+        <div className="flex items-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowPrompts((prev) => !prev)}
+            title="Prompt Library"
+            className={`flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
+              showPrompts
+                ? 'accent-pill-active'
+                : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-white/25 hover:bg-white/[0.09] hover:text-white'
+            }`}
+          >
+            <Bookmark className="h-4 w-4" />
+          </button>
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -508,11 +572,21 @@ export const ChatTab: React.FC<ChatTabProps> = ({
             onKeyDown={handleKeyDown}
             placeholder={
               pageContext
-                ? 'Ask a follow-up about this page...'
-                : 'Ask SideLens AI anything...'
+                ? 'Ask or speak about this page...'
+                : 'Ask or speak anything...'
             }
             className="glass-input slim-scroll max-h-28 flex-1 resize-none rounded-xl px-3 py-2 text-[12.5px] text-slate-100 placeholder:text-slate-500"
           />
+
+          <VoiceMicButton
+            language={settings.micLanguage}
+            onTranscript={(text) =>
+              setInput((prev) => (prev ? `${prev} ${text}` : text))
+            }
+            onInterim={setInterimText}
+            onError={(msg) => onNotify('error', msg)}
+          />
+
           {isLoading ? (
             <button
               type="button"
