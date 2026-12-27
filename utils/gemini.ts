@@ -1,0 +1,411 @@
+import { getSettings } from './storage';
+import type { LanguageOption, PageContext, PolishTone } from './types';
+
+/**
+ * Gemini API transport configuration.
+ * To swap to a backend proxy later, set `proxyUrl` (e.g. "https://api.example.com/gemini")
+ * and leave UI components completely untouched.
+ */
+const GEMINI_CONFIG = {
+  model: 'gemini-2.5-flash',
+  baseUrl: 'https://generativelanguage.googleapis.com/v1beta/models',
+  proxyUrl: null as string | null,
+} as const;
+
+interface GeminiTextPart {
+  text: string;
+  thought?: boolean;
+}
+
+interface GeminiInlineDataPart {
+  inlineData: {
+    mimeType: string;
+    data: string;
+  };
+}
+
+type GeminiPart = GeminiTextPart | GeminiInlineDataPart;
+
+interface GeminiContent {
+  role: 'user' | 'model';
+  parts: GeminiPart[];
+}
+
+interface GeminiRequestBody {
+  systemInstruction?: {
+    parts: GeminiTextPart[];
+  };
+  contents: GeminiContent[];
+  generationConfig?: {
+    temperature?: number;
+    maxOutputTokens?: number;
+  };
+}
+
+interface GeminiCandidate {
+  content?: {
+    parts?: GeminiTextPart[];
+  };
+  finishReason?: string;
+}
+
+interface GeminiResponseBody {
+  candidates?: GeminiCandidate[];
+  promptFeedback?: {
+    blockReason?: string;
+  };
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
+}
+
+export class GeminiError extends Error {
+  public readonly code:
+    | 'MISSING_API_KEY'
+    | 'INVALID_API_KEY'
+    | 'RATE_LIMIT'
+    | 'NETWORK'
+    | 'BLOCKED'
+    | 'API_ERROR'
+    | 'EMPTY_RESPONSE';
+
+  constructor(code: GeminiError['code'], message: string) {
+    super(message);
+    this.name = 'GeminiError';
+    this.code = code;
+  }
+}
+
+export interface GenerateOptions {
+  prompt: string;
+  systemInstruction?: string;
+  history?: Array<{ role: 'user' | 'model'; text: string }>;
+  imageDataUrl?: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  signal?: AbortSignal;
+  apiKeyOverride?: string;
+}
+
+export function buildLanguageInstruction(language: LanguageOption): string {
+  switch (language) {
+    case 'Sinhala':
+      return 'Respond in natural, clear Sinhala script (සිංහල). Keep technical terms, code snippets, or proper nouns in English where helpful for clarity.';
+    case 'Singlish':
+      return 'Respond in clear, natural Sri Lankan Singlish (Sinhala written in English letters, friendly and easy to understand). Keep code snippets and technical terms intact.';
+    case 'English':
+    default:
+      return 'Respond in clear, concise, easy-to-understand English.';
+  }
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; data: string } {
+  const match = /^data:([^;,]+);base64,(.+)$/s.exec(dataUrl.trim());
+  const mimeType = match?.[1];
+  const data = match?.[2];
+  if (!mimeType || !data) {
+    throw new GeminiError('API_ERROR', 'Invalid image data format. Please recapture the screenshot.');
+  }
+  return {
+    mimeType,
+    data,
+  };
+}
+
+function buildEndpoint(): string {
+  if (GEMINI_CONFIG.proxyUrl) {
+    return GEMINI_CONFIG.proxyUrl;
+  }
+  return `${GEMINI_CONFIG.baseUrl}/${GEMINI_CONFIG.model}:generateContent`;
+}
+
+function extractText(data: GeminiResponseBody): string {
+  const blockReason = data.promptFeedback?.blockReason;
+  if (blockReason) {
+    throw new GeminiError(
+      'BLOCKED',
+      `Response was blocked by safety filters (${blockReason}). Try rephrasing your request.`,
+    );
+  }
+
+  const candidate = data.candidates?.[0];
+  if (!candidate) {
+    throw new GeminiError('EMPTY_RESPONSE', 'Gemini returned no response. Please try again.');
+  }
+
+  if (candidate.finishReason === 'SAFETY') {
+    throw new GeminiError(
+      'BLOCKED',
+      'This content could not be processed due to safety filters.',
+    );
+  }
+
+  const parts = candidate.content?.parts ?? [];
+  const text = parts
+    .filter((part): part is GeminiTextPart => typeof part.text === 'string' && !part.thought)
+    .map((part) => part.text)
+    .join('')
+    .trim();
+
+  if (!text) {
+    throw new GeminiError('EMPTY_RESPONSE', 'Gemini returned an empty response. Please try again.');
+  }
+
+  return text;
+}
+
+function mapHttpError(status: number, rawMessage?: string): GeminiError {
+  if (status === 401 || status === 403) {
+    return new GeminiError(
+      'INVALID_API_KEY',
+      'Your Gemini API key was rejected. Please verify it in Settings.',
+    );
+  }
+  if (status === 400 && rawMessage?.toLowerCase().includes('api key')) {
+    return new GeminiError(
+      'INVALID_API_KEY',
+      'Invalid Gemini API key. Please check your key in Settings.',
+    );
+  }
+  if (status === 429) {
+    return new GeminiError(
+      'RATE_LIMIT',
+      'Rate limit reached for Gemini API. Wait a few seconds and try again.',
+    );
+  }
+  return new GeminiError(
+    'API_ERROR',
+    rawMessage || `Gemini API request failed (HTTP ${status}).`,
+  );
+}
+
+export async function generateContent(options: GenerateOptions): Promise<{
+  text: string;
+  language: LanguageOption;
+}> {
+  const settings = await getSettings();
+  const apiKey = (options.apiKeyOverride ?? settings.apiKey).trim();
+
+  if (!GEMINI_CONFIG.proxyUrl && !apiKey) {
+    throw new GeminiError(
+      'MISSING_API_KEY',
+      'Gemini API key not configured. Open the Settings tab to add your key.',
+    );
+  }
+
+  const contents: GeminiContent[] = [];
+
+  if (options.history?.length) {
+    for (const item of options.history) {
+      contents.push({
+        role: item.role,
+        parts: [{ text: item.text }],
+      });
+    }
+  }
+
+  const userParts: GeminiPart[] = [];
+  if (options.imageDataUrl) {
+    const { mimeType, data } = parseDataUrl(options.imageDataUrl);
+    userParts.push({ inlineData: { mimeType, data } });
+  }
+  userParts.push({ text: options.prompt });
+
+  contents.push({
+    role: 'user',
+    parts: userParts,
+  });
+
+  const body: GeminiRequestBody = {
+    contents,
+    generationConfig: {
+      temperature: options.temperature ?? 0.5,
+      maxOutputTokens: options.maxOutputTokens ?? 4096,
+    },
+  };
+
+  if (options.systemInstruction) {
+    body.systemInstruction = {
+      parts: [{ text: options.systemInstruction }],
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (!GEMINI_CONFIG.proxyUrl && apiKey) {
+    headers['x-goog-api-key'] = apiKey;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildEndpoint(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new GeminiError(
+      'NETWORK',
+      'Network error while contacting Gemini API. Check your internet connection.',
+    );
+  }
+
+  let parsed: GeminiResponseBody = {};
+  try {
+    parsed = (await response.json()) as GeminiResponseBody;
+  } catch {
+    if (!response.ok) {
+      throw mapHttpError(response.status);
+    }
+    throw new GeminiError('API_ERROR', 'Failed to parse Gemini API response.');
+  }
+
+  if (!response.ok) {
+    throw mapHttpError(response.status, parsed.error?.message);
+  }
+
+  return {
+    text: extractText(parsed),
+    language: settings.language,
+  };
+}
+
+export async function askChatWithContext(params: {
+  prompt: string;
+  history: Array<{ role: 'user' | 'model'; text: string }>;
+  pageContext?: PageContext | null;
+  languageOverride?: LanguageOption;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const settings = await getSettings();
+  const language = params.languageOverride ?? settings.language;
+
+  const systemParts = [
+    'You are SideLens AI, a concise, accurate, and helpful browser side-panel assistant.',
+    buildLanguageInstruction(language),
+    'Use clean Markdown formatting (short headings, bullet points, or code blocks) optimized for a narrow side panel.',
+  ];
+
+  if (params.pageContext) {
+    systemParts.push(
+      `The user has attached the following webpage as context. Ground your answers in it when relevant, and say clearly if something is not mentioned on the page.\n\n` +
+        `Page Title: ${params.pageContext.title}\n` +
+        `Page URL: ${params.pageContext.url}\n` +
+        `--- PAGE CONTENT ---\n${params.pageContext.text}\n--- END PAGE CONTENT ---`,
+    );
+  }
+
+  const { text } = await generateContent({
+    prompt: params.prompt,
+    systemInstruction: systemParts.join('\n\n'),
+    history: params.history.slice(-10),
+    temperature: 0.5,
+    signal: params.signal,
+  });
+
+  return text;
+}
+
+export async function explainSelectedText(params: {
+  selectedText: string;
+  pageTitle?: string;
+  pageUrl?: string;
+  signal?: AbortSignal;
+}): Promise<{ text: string; language: LanguageOption }> {
+  const settings = await getSettings();
+  const systemInstruction = [
+    'You are SideLens AI, a helpful browser assistant specializing in explaining selected web text clearly and concisely.',
+    buildLanguageInstruction(settings.language),
+    'Give a crisp explanation, define any difficult jargon or concepts, and use a quick example or bullet points only if it genuinely helps.',
+  ].join('\n\n');
+
+  const sourceLine =
+    params.pageTitle || params.pageUrl
+      ? `\n\nSource: ${params.pageTitle ?? 'Webpage'}${params.pageUrl ? ` (${params.pageUrl})` : ''}`
+      : '';
+
+  return generateContent({
+    prompt: `Explain the following selected text clearly:\n\n"""\n${params.selectedText}\n"""${sourceLine}`,
+    systemInstruction,
+    temperature: 0.4,
+    signal: params.signal,
+  });
+}
+
+export async function analyzeScreenshot(params: {
+  imageDataUrl: string;
+  prompt?: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const settings = await getSettings();
+  const userPrompt =
+    params.prompt?.trim() || 'Explain what is shown in this image clearly and concisely.';
+
+  const systemInstruction = [
+    'You are SideLens AI Vision, an expert visual analysis assistant inside a browser side panel.',
+    buildLanguageInstruction(settings.language),
+    'Be accurate with visible text, UI elements, code, diagrams, errors, or math. Format responses with compact Markdown for easy reading in a narrow panel.',
+  ].join('\n\n');
+
+  const { text } = await generateContent({
+    prompt: userPrompt,
+    imageDataUrl: params.imageDataUrl,
+    systemInstruction,
+    temperature: 0.35,
+    signal: params.signal,
+  });
+
+  return text;
+}
+
+const TONE_GUIDANCE: Record<PolishTone, string> = {
+  Professional:
+    'Polished, confident, workplace-ready English suitable for Slack, Teams, Jira, or client messages. Natural and direct.',
+  'Friendly/Casual':
+    'Warm, natural, relaxed everyday English suitable for teammates, friends, or casual chats.',
+  'Formal Email':
+    'Courteous, well-structured formal business English suitable for an executive or external email (include greeting/sign-off only if the input calls for a full email).',
+  'Grammar Fix Only':
+    'Fix only grammar, spelling, punctuation, and awkward phrasing while preserving the original meaning and tone as closely as possible. If the input is Singlish or Sinhala, translate naturally into clean English with minimal embellishment.',
+};
+
+export async function polishToEnglish(params: {
+  input: string;
+  tone: PolishTone;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const systemInstruction = [
+    'You are an expert Sri Lankan Singlish and Sinhala-to-English writing assistant.',
+    'The user will provide text written in Singlish (Sinhala written in Latin letters), Sinhala Unicode script (සිංහල), mixed Singlish/English, or rough English.',
+    'Understand Sri Lankan colloquial expressions, idioms, particles (e.g., machan, ban, neda, ne, poddak, hariyata, wade, awul, patta), and context accurately.',
+    `Rewrite it into natural, idiomatic English matching this tone: ${params.tone} — ${TONE_GUIDANCE[params.tone]}`,
+    'CRITICAL: Return ONLY the final polished English text. Do NOT include introductions, explanations, quotation marks, markdown fences, labels, or extra chatter.',
+  ].join('\n\n');
+
+  const { text } = await generateContent({
+    prompt: params.input,
+    systemInstruction,
+    temperature: 0.25,
+    maxOutputTokens: 2048,
+    signal: params.signal,
+  });
+
+  return text.trim();
+}
+
+export async function testGeminiConnection(apiKey: string): Promise<string> {
+  const { text } = await generateContent({
+    prompt: 'Reply with exactly: "Connected!"',
+    temperature: 0,
+    maxOutputTokens: 64,
+    apiKeyOverride: apiKey,
+  });
+  return text;
+}
