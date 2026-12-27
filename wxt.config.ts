@@ -9,17 +9,26 @@ export default defineConfig({
   }),
   manifest: {
     name: 'SideLens AI',
-    description: 'See, Understand & Polish Anything on the Web.',
+    description: 'See, Understand, Translate & Polish Anything on the Web.',
     version: '1.0.0',
     permissions: ['sidePanel', 'activeTab', 'contextMenus', 'storage', 'scripting'],
     host_permissions: ['<all_urls>'],
     action: {
-      default_title: 'Open SideLens AI',
+      default_title: 'Open SideLens AI (Alt+Shift+S)',
       default_icon: {
         16: 'icon/16.png',
         32: 'icon/32.png',
         48: 'icon/48.png',
         128: 'icon/128.png',
+      },
+    },
+    commands: {
+      _execute_action: {
+        suggested_key: {
+          default: 'Alt+Shift+S',
+          mac: 'Command+Shift+S',
+        },
+        description: 'Open SideLens AI side panel',
       },
     },
     side_panel: {
