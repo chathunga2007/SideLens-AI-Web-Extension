@@ -1,13 +1,19 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
+  Copy,
   Crop,
+  Download,
   ImageIcon,
   KeyRound,
   Loader2,
+  Maximize2,
+  MessageSquarePlus,
   RotateCcw,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -30,6 +36,8 @@ interface SnapVisionTabProps {
   onClearImage: () => void;
   onSelectingChange: (selecting: boolean) => void;
   onResultChange: (result: string) => void;
+  onContinueInChat: (image: CapturedImage, prompt: string, result: string) => void;
+  onVisionSuccess: () => void;
   onGoToSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -38,10 +46,30 @@ const DEFAULT_VISION_PROMPT =
   'Explain what is shown in this image clearly and concisely.';
 
 const VISION_CHIPS = [
-  { label: 'Extract Text', prompt: 'Extract all visible text accurately from this image.' },
-  { label: 'Debug / Code', prompt: 'Analyze the code or error shown and suggest a clear fix.' },
-  { label: 'Explain Diagram', prompt: 'Explain this chart, diagram, or UI step by step.' },
-  { label: 'Translate (සිංහල)', prompt: 'Translate all visible text in this image into natural Sinhala (සිංහල).' },
+  {
+    label: 'Extract Text (OCR)',
+    prompt: 'Extract all visible text accurately from this image, preserving structure.',
+  },
+  {
+    label: 'Debug Code',
+    prompt: 'Identify the code, bug, or error message shown and provide a clear fix.',
+  },
+  {
+    label: 'Explain Diagram',
+    prompt: 'Explain this chart, diagram, or interface clearly step by step.',
+  },
+  {
+    label: '→ සිංහල',
+    prompt: 'Read and translate all visible text in this image into natural Sinhala (සිංහල).',
+  },
+  {
+    label: '→ English',
+    prompt: 'Read and translate all visible text in this image into natural, accurate English.',
+  },
+  {
+    label: 'UI/UX Critique',
+    prompt: 'Review this UI screenshot briefly and suggest 4 high-impact design or usability improvements.',
+  },
 ] as const;
 
 export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
@@ -53,14 +81,73 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
   onClearImage,
   onSelectingChange,
   onResultChange,
+  onContinueInChat,
+  onVisionSuccess,
   onGoToSettings,
   onNotify,
 }) => {
   const [prompt, setPrompt] = useState('');
+  const [lastUsedPrompt, setLastUsedPrompt] = useState(DEFAULT_VISION_PROMPT);
   const [isCapturingFull, setIsCapturingFull] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [copiedImg, setCopiedImg] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const ingestImageFile = useCallback(
+    async (file: File, label = 'Uploaded image') => {
+      if (!file.type.startsWith('image/')) {
+        onNotify('error', 'Please select a PNG, JPG, or WebP image file.');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        try {
+          const { width, height } = await getImageDimensions(dataUrl);
+          onImageCaptured({
+            dataUrl,
+            width,
+            height,
+            mode: 'upload',
+            sourceTitle: label,
+            timestamp: Date.now(),
+          });
+          onResultChange('');
+          setErrorMsg('');
+          onNotify('success', `${label} loaded (${width} × ${height} px)`);
+        } catch {
+          onNotify('error', 'Could not read that image.');
+        }
+      };
+      reader.readAsDataURL(file);
+    },
+    [onImageCaptured, onNotify, onResultChange],
+  );
+
+  // Support Ctrl+V pasting screenshots (e.g. Win+Shift+S!) directly into Snap Vision.
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void ingestImageFile(file, 'Pasted image');
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [ingestImageFile]);
 
   const handleSnapArea = async () => {
     setErrorMsg('');
@@ -116,11 +203,12 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const finalPrompt = (promptOverride ?? prompt).trim() || DEFAULT_VISION_PROMPT;
+    setLastUsedPrompt(finalPrompt);
     setIsAnalyzing(true);
     setErrorMsg('');
     onResultChange('');
 
-    const finalPrompt = (promptOverride ?? prompt).trim() || DEFAULT_VISION_PROMPT;
     try {
       const result = await analyzeScreenshot({
         imageDataUrl: capturedImage.dataUrl,
@@ -128,6 +216,7 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
         signal: controller.signal,
       });
       onResultChange(result);
+      onVisionSuccess();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const message =
@@ -141,17 +230,79 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
     }
   };
 
+  const handleDownloadImage = () => {
+    if (!capturedImage) return;
+    const a = document.createElement('a');
+    a.href = capturedImage.dataUrl;
+    a.download = `sidelens-snap-${Date.now()}.png`;
+    a.click();
+    onNotify('success', 'Screenshot saved as PNG.');
+  };
+
+  const handleCopyImage = async () => {
+    if (!capturedImage) return;
+    try {
+      const res = await fetch(capturedImage.dataUrl);
+      const blob = await res.blob();
+      await navigator.clipboard.write([
+        new ClipboardItem({ [blob.type || 'image/png']: blob }),
+      ]);
+      setCopiedImg(true);
+      window.setTimeout(() => setCopiedImg(false), 1600);
+      onNotify('success', 'Image copied to clipboard.');
+    } catch {
+      onNotify('error', 'Clipboard image copy is not supported in this context.');
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void ingestImageFile(file, file.name);
+    }
+  };
+
   const handleClearAll = () => {
     abortRef.current?.abort();
     setIsAnalyzing(false);
     setErrorMsg('');
     setPrompt('');
+    setLightboxOpen(false);
     onClearImage();
     onResultChange('');
   };
 
+  const modeBadgeLabel =
+    capturedImage?.mode === 'area'
+      ? 'Area Crop'
+      : capturedImage?.mode === 'full'
+        ? 'Full Tab'
+        : 'Upload / Paste';
+
   return (
-    <div className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto px-3 py-3">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingFile) setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDrop}
+      className="slim-scroll relative flex h-full flex-col gap-3 overflow-y-auto px-3 py-3"
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void ingestImageFile(file, file.name);
+          e.target.value = '';
+        }}
+      />
+
       {!hasApiKey && (
         <button
           type="button"
@@ -168,54 +319,63 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
         </button>
       )}
 
-      {/* Capture controls */}
-      <div className="grid grid-cols-2 gap-2">
+      {/* 3 capture / upload actions */}
+      <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
           onClick={() => void handleSnapArea()}
           disabled={isCapturingFull || isSelectingArea}
-          className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/15 to-cyan-500/5 px-3 py-3 text-center transition-all hover:border-cyan-300/55 hover:from-cyan-500/25 disabled:opacity-60"
+          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-cyan-300/50 hover:bg-white/[0.06] disabled:opacity-60"
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/20 text-cyan-300">
-            <Crop className="h-4 w-4" />
+          <div className="accent-pill-active flex h-7 w-7 items-center justify-center rounded-lg border">
+            <Crop className="h-3.5 w-3.5 accent-text" />
           </div>
-          <span className="text-xs font-semibold text-slate-100">
-            Snap Area (Crop)
-          </span>
-          <span className="text-[10px] text-slate-400">Drag any region</span>
+          <span className="text-[11px] font-semibold text-slate-100">Snap Area</span>
+          <span className="text-[9.5px] text-slate-400">Drag crop</span>
         </button>
 
         <button
           type="button"
           onClick={() => void handleSnapFull()}
           disabled={isCapturingFull || isSelectingArea}
-          className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-indigo-400/30 bg-gradient-to-br from-indigo-500/15 to-indigo-500/5 px-3 py-3 text-center transition-all hover:border-indigo-300/55 hover:from-indigo-500/25 disabled:opacity-60"
+          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-indigo-300/50 hover:bg-white/[0.06] disabled:opacity-60"
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-400/35 bg-indigo-500/20 text-indigo-300">
             {isCapturingFull ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Camera className="h-4 w-4" />
+              <Camera className="h-3.5 w-3.5" />
             )}
           </div>
-          <span className="text-xs font-semibold text-slate-100">
-            Snap Full Tab
-          </span>
-          <span className="text-[10px] text-slate-400">Visible viewport</span>
+          <span className="text-[11px] font-semibold text-slate-100">Full Tab</span>
+          <span className="text-[9.5px] text-slate-400">Viewport</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={isCapturingFull || isSelectingArea}
+          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-emerald-300/50 hover:bg-white/[0.06] disabled:opacity-60"
+        >
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
+            <Upload className="h-3.5 w-3.5" />
+          </div>
+          <span className="text-[11px] font-semibold text-slate-100">Upload</span>
+          <span className="text-[9.5px] text-slate-400">or Ctrl+V</span>
         </button>
       </div>
 
       {/* Active area selection banner */}
       {isSelectingArea && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-cyan-400/40 bg-cyan-500/12 px-3 py-2.5 text-xs text-cyan-100 animate-fade-up">
+        <div className="accent-pill-active flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs animate-fade-up">
           <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-cyan-400 animate-ping" />
+            <span className="h-2 w-2 rounded-full bg-cyan-300 animate-ping" />
             <span>Drag on the webpage to select... (Esc cancels)</span>
           </div>
           <button
             type="button"
             onClick={() => onSelectingChange(false)}
-            className="rounded p-0.5 text-cyan-200/80 hover:bg-white/10 hover:text-white"
+            className="rounded p-0.5 text-slate-200/80 hover:bg-white/10 hover:text-white"
             title="Dismiss waiting state"
           >
             <X className="h-3.5 w-3.5" />
@@ -223,62 +383,109 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
         </div>
       )}
 
-      {/* Preview thumbnail or empty state */}
+      {/* Drop highlight or Preview */}
       {capturedImage ? (
         <div className="glass-card overflow-hidden rounded-xl animate-fade-up">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-2.5 py-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="inline-flex shrink-0 items-center rounded-full border border-cyan-400/30 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200">
-                {capturedImage.mode === 'area' ? 'Area Crop' : 'Full Tab'}
+          <div className="flex items-center justify-between gap-1 border-b border-white/[0.07] px-2.5 py-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="accent-pill-active inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[9.5px] font-semibold">
+                {modeBadgeLabel}
               </span>
-              <span className="truncate text-[10.5px] font-medium tabular-nums text-slate-400">
-                {capturedImage.width} × {capturedImage.height} px
+              <span className="truncate text-[10px] font-medium tabular-nums text-slate-400">
+                {capturedImage.width} × {capturedImage.height}
               </span>
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyImage()}
+                title="Copy image to clipboard"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
+              >
+                {copiedImg ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadImage}
+                title="Download PNG"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-slate-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() =>
                   void (capturedImage.mode === 'area'
                     ? handleSnapArea()
-                    : handleSnapFull())
+                    : capturedImage.mode === 'full'
+                      ? handleSnapFull()
+                      : fileInputRef.current?.click())
                 }
-                title="Retake screenshot"
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+                title="Retake / Replace"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>Retake</span>
+                <RotateCcw className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={handleClearAll}
-                title="Clear screenshot"
-                className="inline-flex items-center rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                title="Clear image"
+                className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          <div className="flex max-h-56 items-center justify-center bg-[#060911] p-2">
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(true)}
+            className="group relative flex max-h-52 w-full items-center justify-center bg-[#060911] p-2"
+            title="Click to zoom"
+          >
             <img
               src={capturedImage.dataUrl}
               alt="Captured screenshot preview"
-              className="max-h-52 w-auto max-w-full rounded-lg border border-white/10 object-contain shadow-lg"
+              className="max-h-48 w-auto max-w-full rounded-lg border border-white/10 object-contain shadow-lg"
             />
-          </div>
+            <span className="absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/70 px-2 py-1 text-[10px] font-medium text-slate-200 opacity-0 transition-opacity group-hover:opacity-100">
+              <Maximize2 className="h-3 w-3" />
+              Zoom
+            </span>
+          </button>
         </div>
       ) : (
-        <div className="glass-card flex flex-col items-center justify-center rounded-xl border-dashed border-white/15 px-4 py-8 text-center">
+        <div
+          onClick={() => fileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+          }}
+          className={`glass-card flex flex-col items-center justify-center rounded-xl border-dashed px-4 py-7 text-center transition-all ${
+            isDraggingFile
+              ? 'accent-ring bg-white/[0.06] scale-[0.99]'
+              : 'border-white/15 hover:border-white/25'
+          }`}
+        >
           <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.04] text-slate-400">
             <ImageIcon className="h-5 w-5" />
           </div>
           <p className="text-xs font-semibold text-slate-200">
-            No screenshot captured yet
+            {isDraggingFile
+              ? 'Drop image here!'
+              : 'Snap, Upload, or Paste (Ctrl+V)'}
           </p>
-          <p className="mt-1 max-w-[240px] text-[11px] leading-relaxed text-slate-400">
-            Snap an error message, chart, code block, or UI snippet to analyze it
-            with Gemini Vision.
+          <p className="mt-1 max-w-[245px] text-[11px] leading-relaxed text-slate-400">
+            Capture any error, chart, code snippet, or screenshot with{' '}
+            <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-slate-200">
+              Win+Shift+S
+            </kbd>{' '}
+            and paste it directly here.
           </p>
         </div>
       )}
@@ -313,7 +520,7 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
                   setPrompt(chip.prompt);
                   void handleAnalyze(chip.prompt);
                 }}
-                className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10.5px] font-medium text-slate-300 transition-all hover:border-cyan-400/40 hover:bg-cyan-500/10 hover:text-cyan-200 disabled:opacity-50"
+                className="rounded-full border border-white/10 bg-white/[0.035] px-2.5 py-1 text-[10.5px] font-medium text-slate-300 transition-all hover:border-white/25 hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
               >
                 {chip.label}
               </button>
@@ -324,12 +531,12 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
             type="button"
             onClick={() => void handleAnalyze()}
             disabled={isAnalyzing}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-indigo-500 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.22)] transition-all hover:brightness-110 disabled:opacity-60"
+            className="accent-btn flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold"
           >
             {isAnalyzing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Analyzing Screenshot...</span>
+                <span>Analyzing Image...</span>
               </>
             ) : (
               <>
@@ -341,7 +548,6 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
         </div>
       )}
 
-      {/* Result / Error / Skeleton */}
       {isAnalyzing && <SkeletonCard label="Analyzing image with Gemini Vision..." />}
 
       {errorMsg && !isAnalyzing && (
@@ -350,16 +556,54 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
         </div>
       )}
 
-      {visionResult && !isAnalyzing && (
-        <div className="glass-card space-y-2 rounded-xl p-3 animate-fade-up">
+      {visionResult && !isAnalyzing && capturedImage && (
+        <div className="glass-card space-y-2.5 rounded-xl p-3 animate-fade-up">
           <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-cyan-200">
-              <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold accent-text">
+              <Sparkles className="h-3.5 w-3.5" />
               <span>Vision Analysis</span>
             </div>
             <CopyButton text={visionResult} />
           </div>
           <MarkdownContent content={visionResult} />
+          <button
+            type="button"
+            onClick={() =>
+              onContinueInChat(capturedImage, lastUsedPrompt, visionResult)
+            }
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 accent-text" />
+            <span>Continue Follow-up in Chat</span>
+          </button>
+        </div>
+      )}
+
+      {/* Lightbox modal */}
+      {lightboxOpen && capturedImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxOpen(false)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-4 backdrop-blur-sm animate-fade-up"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(false)}
+            className="absolute top-3 right-3 rounded-full border border-white/15 bg-white/10 p-1.5 text-white hover:bg-white/20"
+            aria-label="Close zoom view"
+          >
+            <X className="h-4 w-4" />
+          </button>
+          <img
+            src={capturedImage.dataUrl}
+            alt="Full size preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full rounded-xl border border-white/15 object-contain shadow-2xl"
+          />
+          <span className="mt-2.5 text-[11px] tabular-nums text-slate-400">
+            {capturedImage.width} × {capturedImage.height} px • Click anywhere to close
+          </span>
         </div>
       )}
     </div>
