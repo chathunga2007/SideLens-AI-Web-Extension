@@ -2,10 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bookmark,
+  Camera,
   Download,
   FileText,
   Globe,
   KeyRound,
+  Languages,
   Loader2,
   Quote,
   RefreshCw,
@@ -55,6 +57,8 @@ interface ChatTabProps {
   onAddCustomPrompt: (title: string, prompt: string) => void;
   onDeleteCustomPrompt: (id: string) => void;
   onSendToStudio: (text: string) => void;
+  onJumpToVision: () => void;
+  onJumpToStudio: () => void;
   onGoToSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -108,6 +112,8 @@ export const ChatTab: React.FC<ChatTabProps> = ({
   onAddCustomPrompt,
   onDeleteCustomPrompt,
   onSendToStudio,
+  onJumpToVision,
+  onJumpToStudio,
   onGoToSettings,
   onNotify,
 }) => {
@@ -371,7 +377,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
               type="button"
               disabled={isLoading || isCapturingPage}
               onClick={() => void handleQuickAction(action.prompt)}
-              className="shrink-0 rounded-full border border-white/10 bg-white/[0.035] px-2.5 py-1 text-[10.5px] font-medium text-slate-300 transition-all hover:border-white/25 hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
+              className="glass-chip shrink-0 rounded-full px-2.5 py-1 text-[10.5px] font-medium text-slate-200 disabled:opacity-50"
             >
               {action.label}
             </button>
@@ -382,21 +388,87 @@ export const ChatTab: React.FC<ChatTabProps> = ({
       {/* Chat message area */}
       <div className="slim-scroll flex-1 overflow-y-auto px-3 py-3 space-y-3">
         {messages.length === 0 && !isLoading ? (
-          <div className="flex h-full min-h-[210px] flex-col items-center justify-center px-3 text-center">
-            <div className="accent-pill-active mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border">
-              <Sparkles className="h-5 w-5 accent-text" />
+          <div className="flex h-full min-h-[230px] flex-col items-center justify-center px-1 text-center">
+            <div className="glass-card accent-ring mb-3 flex h-14 w-14 items-center justify-center rounded-[20px]">
+              <Sparkles className="h-6 w-6 accent-text drop-shadow-[0_0_12px_rgba(var(--accent-a-rgb),0.7)]" />
             </div>
-            <h2 className="text-sm font-semibold text-slate-100">
-              Ask Anything on This Page
+            <h2 className="accent-title-gradient text-[15px] font-bold tracking-tight">
+              Your Glass AI Companion
             </h2>
-            <p className="mt-1.5 max-w-[265px] text-[12px] leading-relaxed text-slate-400">
-              Attach the active page, speak with the mic, or right-click any text
-              → <span className="accent-text font-medium">SideLens AI</span> to
-              explain, translate to <span className="text-slate-200">සිංහල</span>,
-              or polish instantly.
+            <p className="mt-1 max-w-[260px] text-[11.5px] leading-relaxed text-slate-300/80">
+              Press <kbd className="rounded border border-white/15 bg-white/10 px-1 py-0.5 font-mono text-[10px] text-white">Ctrl+K</kbd> for quick commands, speak with the mic, or tap a starter:
             </p>
-            <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-1 text-[10.5px] text-slate-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+
+            <div className="mt-4 grid w-full grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isCapturingPage || isLoading}
+                onClick={() =>
+                  void handleQuickAction(
+                    'Summarize this page clearly in a few concise bullet points.',
+                  )
+                }
+                className="glass-card glass-card-interactive flex flex-col items-start gap-1 rounded-2xl p-2.5 text-left"
+              >
+                <FileText className="h-4 w-4 accent-text" />
+                <span className="text-[11.5px] font-semibold text-white">
+                  Summarize Page
+                </span>
+                <span className="text-[9.5px] text-slate-300/75">
+                  Instant key bullets
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isCapturingPage || isLoading}
+                onClick={() =>
+                  void handleQuickAction(
+                    'Explain the main points of this page clearly in natural Sinhala (සිංහල).',
+                  )
+                }
+                className="glass-card glass-card-interactive flex flex-col items-start gap-1 rounded-2xl p-2.5 text-left"
+              >
+                <Languages className="h-4 w-4 text-indigo-300" />
+                <span className="text-[11.5px] font-semibold text-white">
+                  Explain → සිංහල
+                </span>
+                <span className="text-[9.5px] text-slate-300/75">
+                  Read tab in Sinhala
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onJumpToVision}
+                className="glass-card glass-card-interactive flex flex-col items-start gap-1 rounded-2xl p-2.5 text-left"
+              >
+                <Camera className="h-4 w-4 text-emerald-300" />
+                <span className="text-[11.5px] font-semibold text-white">
+                  Snap & Analyze
+                </span>
+                <span className="text-[9.5px] text-slate-300/75">
+                  Crop or Ctrl+V image
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onJumpToStudio}
+                className="glass-card glass-card-interactive flex flex-col items-start gap-1 rounded-2xl p-2.5 text-left"
+              >
+                <Sparkles className="h-4 w-4 text-amber-300" />
+                <span className="text-[11.5px] font-semibold text-white">
+                  Writing Studio
+                </span>
+                <span className="text-[9.5px] text-slate-300/75">
+                  Translate & Polish
+                </span>
+              </button>
+            </div>
+
+            <div className="glass-chip mt-3.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] text-slate-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_8px_#6ee7b7]" />
               <span>Replying in {LANGUAGE_LABELS[settings.language]}</span>
             </div>
           </div>
@@ -541,10 +613,7 @@ export const ChatTab: React.FC<ChatTabProps> = ({
       )}
 
       {/* Composer */}
-      <form
-        onSubmit={handleSubmit}
-        className="shrink-0 border-t border-white/[0.06] bg-[#090D16]/90 p-2.5 backdrop-blur-md"
-      >
+      <form onSubmit={handleSubmit} className="glass-dock shrink-0 p-2.5">
         {interimText && (
           <div className="mb-1.5 truncate rounded-lg border border-rose-400/25 bg-rose-500/10 px-2.5 py-1 text-[11px] italic text-rose-200 animate-fade-up">
             Listening: {interimText}...
