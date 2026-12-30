@@ -24,9 +24,12 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
   if (!toast) return null;
 
   const styles: Record<ToastKind, string> = {
-    success: 'border-emerald-400/35 bg-[#0D1F22]/95 text-emerald-100 shadow-emerald-950/50',
-    error: 'border-rose-400/40 bg-[#24131D]/95 text-rose-100 shadow-rose-950/50',
-    info: 'border-cyan-400/35 bg-[#101C2F]/95 text-cyan-100 shadow-cyan-950/50',
+    success:
+      'border-emerald-300/35 bg-emerald-950/55 text-emerald-50 shadow-[0_12px_36px_rgba(0,0,0,0.45),0_0_24px_rgba(16,185,129,0.2)]',
+    error:
+      'border-rose-300/40 bg-rose-950/55 text-rose-50 shadow-[0_12px_36px_rgba(0,0,0,0.45),0_0_24px_rgba(244,63,94,0.22)]',
+    info:
+      'border-white/20 bg-slate-900/55 text-slate-50 shadow-[0_12px_36px_rgba(0,0,0,0.45),0_0_24px_rgba(var(--accent-a-rgb),0.18)]',
   };
 
   const Icon =
@@ -47,7 +50,7 @@ export const Toast: React.FC<ToastProps> = ({ toast, onDismiss }) => {
     <div className="pointer-events-none fixed inset-x-3 bottom-3 z-50 flex justify-center animate-fade-up">
       <div
         role="status"
-        className={`pointer-events-auto flex w-full max-w-[380px] items-start gap-2 rounded-xl border px-3 py-2.5 text-xs shadow-xl backdrop-blur-md ${styles[toast.kind]}`}
+        className={`pointer-events-auto flex w-full max-w-[380px] items-start gap-2 rounded-2xl border px-3 py-2.5 text-xs backdrop-blur-2xl [box-shadow:inset_0_1px_0_rgba(255,255,255,0.2)] ${styles[toast.kind]}`}
       >
         <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconColor}`} />
         <p className="flex-1 leading-snug">{toast.text}</p>
