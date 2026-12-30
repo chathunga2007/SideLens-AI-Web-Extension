@@ -14,6 +14,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -22,7 +24,14 @@ import {
 } from '../../../utils/chrome';
 import { analyzeScreenshot, GeminiError } from '../../../utils/gemini';
 import { getImageDimensions } from '../../../utils/image';
-import type { CapturedImage } from '../../../utils/types';
+import {
+  canSpeak,
+  speakWithOptions,
+  stopSpeaking,
+  subscribeSpeechState,
+  type SpeechSnapshot,
+} from '../../../utils/speech';
+import type { AppSettings, CapturedImage } from '../../../utils/types';
 import { CopyButton } from './CopyButton';
 import { MarkdownContent } from './MarkdownContent';
 import { SkeletonCard } from './SkeletonCard';
@@ -32,6 +41,7 @@ interface SnapVisionTabProps {
   isSelectingArea: boolean;
   visionResult: string;
   hasApiKey: boolean;
+  settings: AppSettings;
   onImageCaptured: (image: CapturedImage) => void;
   onClearImage: () => void;
   onSelectingChange: (selecting: boolean) => void;
@@ -77,6 +87,7 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
   isSelectingArea,
   visionResult,
   hasApiKey,
+  settings,
   onImageCaptured,
   onClearImage,
   onSelectingChange,
@@ -94,8 +105,39 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [copiedImg, setCopiedImg] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [speech, setSpeech] = useState<SpeechSnapshot>({
+    status: 'idle',
+    activeId: null,
+    label: '',
+    rate: 1.0,
+    voiceLabel: '',
+  });
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return subscribeSpeechState(setSpeech);
+  }, []);
+
+  const isSpeakingResult =
+    speech.activeId === 'vision-result-voice' && speech.status !== 'idle';
+
+  const handleToggleSpeak = () => {
+    if (!visionResult) return;
+    if (isSpeakingResult) {
+      stopSpeaking();
+      return;
+    }
+    void speakWithOptions({
+      id: 'vision-result-voice',
+      text: visionResult,
+      language: settings.language,
+      preferredVoiceName: settings.voiceName,
+      rate: settings.speechRate,
+      label: 'Vision Analysis',
+      onFallbackWarning: (w) => onNotify('info', w),
+    });
+  };
 
   const ingestImageFile = useCallback(
     async (file: File, label = 'Uploaded image') => {
@@ -325,22 +367,22 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
           type="button"
           onClick={() => void handleSnapArea()}
           disabled={isCapturingFull || isSelectingArea}
-          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-cyan-300/50 hover:bg-white/[0.06] disabled:opacity-60"
+          className="glass-card glass-card-interactive flex flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2.5 text-center disabled:opacity-60"
         >
           <div className="accent-pill-active flex h-7 w-7 items-center justify-center rounded-lg border">
             <Crop className="h-3.5 w-3.5 accent-text" />
           </div>
           <span className="text-[11px] font-semibold text-slate-100">Snap Area</span>
-          <span className="text-[9.5px] text-slate-400">Drag crop</span>
+          <span className="text-[9.5px] text-slate-300/70">Drag crop</span>
         </button>
 
         <button
           type="button"
           onClick={() => void handleSnapFull()}
           disabled={isCapturingFull || isSelectingArea}
-          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-indigo-300/50 hover:bg-white/[0.06] disabled:opacity-60"
+          className="glass-card glass-card-interactive flex flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2.5 text-center disabled:opacity-60"
         >
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-400/35 bg-indigo-500/20 text-indigo-300">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-300/40 bg-indigo-400/20 text-indigo-200">
             {isCapturingFull ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
@@ -348,20 +390,20 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
             )}
           </div>
           <span className="text-[11px] font-semibold text-slate-100">Full Tab</span>
-          <span className="text-[9.5px] text-slate-400">Viewport</span>
+          <span className="text-[9.5px] text-slate-300/70">Viewport</span>
         </button>
 
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
           disabled={isCapturingFull || isSelectingArea}
-          className="glass-card flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-center transition-all hover:border-emerald-300/50 hover:bg-white/[0.06] disabled:opacity-60"
+          className="glass-card glass-card-interactive flex flex-col items-center justify-center gap-1 rounded-2xl px-2 py-2.5 text-center disabled:opacity-60"
         >
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-300/40 bg-emerald-400/18 text-emerald-200">
             <Upload className="h-3.5 w-3.5" />
           </div>
           <span className="text-[11px] font-semibold text-slate-100">Upload</span>
-          <span className="text-[9.5px] text-slate-400">or Ctrl+V</span>
+          <span className="text-[9.5px] text-slate-300/70">or Ctrl+V</span>
         </button>
       </div>
 
@@ -557,13 +599,33 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
       )}
 
       {visionResult && !isAnalyzing && capturedImage && (
-        <div className="glass-card space-y-2.5 rounded-xl p-3 animate-fade-up">
-          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+        <div className="glass-card space-y-2.5 rounded-2xl p-3 animate-fade-up">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.1] pb-2">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold accent-text">
               <Sparkles className="h-3.5 w-3.5" />
               <span>Vision Analysis</span>
             </div>
-            <CopyButton text={visionResult} />
+            <div className="flex items-center gap-0.5">
+              <CopyButton text={visionResult} />
+              {canSpeak() && (
+                <button
+                  type="button"
+                  onClick={handleToggleSpeak}
+                  title={isSpeakingResult ? 'Stop reading' : 'Listen aloud'}
+                  className={`rounded-md p-1 transition-colors ${
+                    isSpeakingResult
+                      ? 'bg-white/15 accent-text'
+                      : 'text-slate-300/75 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {isSpeakingResult ? (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
           <MarkdownContent content={visionResult} />
           <button
@@ -571,7 +633,7 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
             onClick={() =>
               onContinueInChat(capturedImage, lastUsedPrompt, visionResult)
             }
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
+            className="glass-chip flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[11px] font-semibold text-slate-100"
           >
             <MessageSquarePlus className="h-3.5 w-3.5 accent-text" />
             <span>Continue Follow-up in Chat</span>
@@ -585,7 +647,7 @@ export const SnapVisionTab: React.FC<SnapVisionTabProps> = ({
           role="dialog"
           aria-modal="true"
           onClick={() => setLightboxOpen(false)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/88 p-4 backdrop-blur-sm animate-fade-up"
+          className="glass-modal-backdrop fixed inset-0 z-50 flex flex-col items-center justify-center p-4 animate-fade-up"
         >
           <button
             type="button"
