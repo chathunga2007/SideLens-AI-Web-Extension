@@ -43,6 +43,8 @@ interface WindowWithSpeech extends Window {
   webkitSpeechRecognition?: SpeechRecognitionConstructor;
 }
 
+export type MicPermissionState = 'granted' | 'prompt' | 'denied' | 'unknown';
+
 function getConstructor(): SpeechRecognitionConstructor | null {
   if (typeof window === 'undefined') return null;
   const win = window as WindowWithSpeech;
@@ -53,11 +55,38 @@ export function canUseVoiceInput(): boolean {
   return getConstructor() !== null;
 }
 
+export async function getMicPermissionState(): Promise<MicPermissionState> {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+    return 'unknown';
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: 'microphone' as PermissionName,
+    });
+    if (
+      status.state === 'granted' ||
+      status.state === 'prompt' ||
+      status.state === 'denied'
+    ) {
+      return status.state;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export async function openMicPermissionPage(): Promise<void> {
+  const url = chrome.runtime.getURL('/mic-setup.html');
+  await chrome.tabs.create({ url });
+}
+
 export interface VoiceInputCallbacks {
   language: MicLanguage;
   onFinalText: (text: string) => void;
   onInterimText?: (text: string) => void;
   onError: (message: string) => void;
+  onPermissionNeeded?: () => void;
   onStateChange: (listening: boolean) => void;
 }
 
@@ -69,14 +98,15 @@ export interface VoiceInputController {
 function mapRecognitionError(code: string): string {
   switch (code) {
     case 'not-allowed':
+      return 'Microphone permission is blocked. Click "Allow" in the opened setup tab (or check browser site settings).';
     case 'service-not-allowed':
-      return 'Microphone access blocked. Allow microphone permission for SideLens AI in Chrome site settings and try again.';
+      return 'Speech recognition service is blocked by this browser. Brave disables Google Speech by default — try Chrome or Edge.';
     case 'no-speech':
       return 'No speech detected. Speak closer to your microphone and try again.';
     case 'audio-capture':
       return 'No working microphone found on this device.';
     case 'network':
-      return 'Voice recognition requires an active internet connection.';
+      return 'Speech service unreachable. On Brave, Google Speech API may be blocked — try Chrome or Edge, or check your internet.';
     default:
       return '';
   }
@@ -127,6 +157,10 @@ export function createVoiceInput(
 
     instance.onerror = (event) => {
       if (event.error === 'aborted') return;
+      if (event.error === 'not-allowed' && callbacks.onPermissionNeeded) {
+        callbacks.onPermissionNeeded();
+        return;
+      }
       const friendly = mapRecognitionError(event.error);
       if (friendly) callbacks.onError(friendly);
     };
