@@ -14,6 +14,7 @@ import {
   Play,
   Save,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Type,
   Volume2,
@@ -26,11 +27,18 @@ import {
   speakWithOptions,
 } from '../../../utils/speech';
 import {
+  canUseVoiceInput,
+  getMicPermissionState,
+  openMicPermissionPage,
+  type MicPermissionState,
+} from '../../../utils/voiceInput';
+import {
   LANGUAGE_LABELS,
   MODEL_OPTIONS,
   SPEECH_RATES,
   type AppSettings,
   type GeminiModelId,
+  type GlassStyle,
   type LanguageOption,
   type MicLanguage,
   type TextDensity,
@@ -64,6 +72,16 @@ const DENSITY_OPTIONS: ReadonlyArray<{ id: TextDensity; label: string }> = [
   { id: 'spacious', label: 'Large' },
 ];
 
+const GLASS_OPTIONS: ReadonlyArray<{
+  id: GlassStyle;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'frosted', label: 'Frosted', desc: 'Balanced' },
+  { id: 'crystal', label: 'Crystal', desc: 'Ultra Glass' },
+  { id: 'obsidian', label: 'Obsidian', desc: 'Smoked' },
+];
+
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   settings,
   stats,
@@ -76,6 +94,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [micPerm, setMicPerm] = useState<MicPermissionState>('unknown');
   const [testStatus, setTestStatus] = useState<{
     kind: 'ok' | 'err';
     message: string;
@@ -105,6 +124,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     });
     return () => {
       active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void getMicPermissionState().then((state) => {
+        if (active) setMicPerm(state);
+      });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refresh);
     };
   }, []);
 
@@ -460,6 +494,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </div>
 
+          {canUseVoiceInput() && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] px-2.5 py-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-slate-200">
+                  Microphone Permission
+                </div>
+                <div className="text-[9.5px] text-slate-400">
+                  {micPerm === 'granted'
+                    ? 'Allowed — voice dictation ready'
+                    : micPerm === 'denied'
+                      ? 'Blocked — click Enable to grant access'
+                      : 'Required before using the mic button'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void openMicPermissionPage()}
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition-colors ${
+                  micPerm === 'granted'
+                    ? 'border-emerald-300/35 bg-emerald-400/15 text-emerald-100'
+                    : 'accent-pill-active'
+                }`}
+              >
+                {micPerm === 'granted' ? 'Allowed' : 'Enable Mic'}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() =>
@@ -603,7 +665,41 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
+        <div className="space-y-1.5 border-t border-white/[0.08] pt-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <Sparkles className="h-3.5 w-3.5 accent-text" />
+            <span>Glass Finish</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {GLASS_OPTIONS.map((opt) => {
+              const active = settings.glassStyle === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    void applyPartial(
+                      { glassStyle: opt.id },
+                      `Glass finish: ${opt.label}`,
+                    )
+                  }
+                  className={`rounded-xl border px-2 py-2 text-center transition-all ${
+                    active
+                      ? 'accent-pill-active'
+                      : 'glass-chip text-slate-300'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold text-slate-100">
+                    {opt.label}
+                  </div>
+                  <div className="text-[9px] text-slate-300/75">{opt.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 border-t border-white/[0.08] pt-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
             <Type className="h-3.5 w-3.5 accent-text" />
             <span>Reading Text Size</span>
