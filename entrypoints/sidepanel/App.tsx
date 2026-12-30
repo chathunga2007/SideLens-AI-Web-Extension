@@ -1,9 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Command,
+  Crop,
   Languages,
   MessageSquare,
+  Palette,
   Settings as SettingsIcon,
+  Sparkles,
+  Trash2,
+  Volume2,
+  Wand2,
 } from 'lucide-react';
 import {
   askChatWithContext,
@@ -11,7 +18,7 @@ import {
   runContextMenuAction,
 } from '../../utils/gemini';
 import { cropScreenshot } from '../../utils/image';
-import { speakWithOptions } from '../../utils/speech';
+import { speakWithOptions, stopSpeaking } from '../../utils/speech';
 import {
   addStudioHistoryItem,
   clearChatHistory,
@@ -38,6 +45,7 @@ import {
   type AppSettings,
   type CapturedImage,
   type ChatMessage,
+  type GlassStyle,
   type LanguageOption,
   type PageContext,
   type PendingCapturePayload,
@@ -46,9 +54,11 @@ import {
   type SidePanelEventMessage,
   type StudioHistoryItem,
   type TabId,
+  type ThemeAccent,
   type UsageStats,
 } from '../../utils/types';
 import { ChatTab } from './components/ChatTab';
+import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { PolisherTab } from './components/PolisherTab';
 import { SettingsTab } from './components/SettingsTab';
 import { SnapVisionTab } from './components/SnapVisionTab';
@@ -67,12 +77,15 @@ const NAV_TABS: ReadonlyArray<{
 ];
 
 const LANG_CYCLE: LanguageOption[] = ['English', 'Sinhala', 'Singlish'];
+const ACCENT_CYCLE: ThemeAccent[] = ['cyan', 'emerald', 'violet'];
+const GLASS_CYCLE: GlassStyle[] = ['frosted', 'crystal', 'obsidian'];
 
 const DEFAULT_SETTINGS: AppSettings = {
   apiKey: '',
   language: 'English',
   model: 'gemini-2.5-flash',
   accent: 'cyan',
+  glassStyle: 'frosted',
   density: 'comfortable',
   voiceName: '',
   speechRate: 1.0,
@@ -86,6 +99,7 @@ function createMessageId(prefix: string): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('chat');
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [stats, setStats] = useState<UsageStats>({ chats: 0, snaps: 0, studio: 0 });
@@ -119,10 +133,24 @@ export default function App() {
     setToast({ id: Date.now() + Math.random(), kind, text });
   }, []);
 
+  // Apply theme accent, glass material preset, and density live to root
   useEffect(() => {
     document.documentElement.setAttribute('data-accent', settings.accent);
+    document.documentElement.setAttribute('data-glass', settings.glassStyle);
     document.documentElement.setAttribute('data-density', settings.density);
-  }, [settings.accent, settings.density]);
+  }, [settings.accent, settings.density, settings.glassStyle]);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
 
   useEffect(() => {
     if (!chatHydrated) return;
@@ -325,16 +353,123 @@ export default function App() {
     setSettings(next);
   }, []);
 
-  const handleCycleLanguage = async () => {
-    const idx = LANG_CYCLE.indexOf(settings.language);
+  const handleCycleLanguage = useCallback(async () => {
+    const current = settingsRef.current;
+    const idx = LANG_CYCLE.indexOf(current.language);
     const nextLang = LANG_CYCLE[(idx + 1) % LANG_CYCLE.length] ?? 'English';
     try {
-      await handleSaveSettings({ ...settings, language: nextLang });
-      notify('info', `Reply language switched to ${nextLang}`);
+      await handleSaveSettings({ ...current, language: nextLang });
+      notify('info', `Reply language: ${nextLang}`);
     } catch {
       notify('error', 'Failed to switch language.');
     }
-  };
+  }, [handleSaveSettings, notify]);
+
+  const handleClearChat = useCallback(() => {
+    chatAbortRef.current?.abort();
+    setIsChatLoading(false);
+    setMessages([]);
+    void clearChatHistory();
+  }, []);
+
+  const commandItems = useMemo<CommandItem[]>(
+    () => [
+      {
+        id: 'go-chat',
+        label: 'Open Chat',
+        subtitle: 'Ask questions & analyze active webpage',
+        group: 'Navigate',
+        Icon: MessageSquare,
+        onSelect: () => setActiveTab('chat'),
+      },
+      {
+        id: 'go-vision',
+        label: 'Open Snap Vision',
+        subtitle: 'Crop, capture, upload, or paste screenshots',
+        group: 'Navigate',
+        Icon: Crop,
+        onSelect: () => setActiveTab('vision'),
+      },
+      {
+        id: 'go-studio',
+        label: 'Open Writing Studio',
+        subtitle: 'Translate, Polish EN, and Smart Reply',
+        group: 'Navigate',
+        Icon: Wand2,
+        onSelect: () => setActiveTab('polisher'),
+      },
+      {
+        id: 'go-settings',
+        label: 'Open Settings',
+        subtitle: 'API key, model, voice & glass theme',
+        group: 'Navigate',
+        Icon: SettingsIcon,
+        onSelect: () => setActiveTab('settings'),
+      },
+      {
+        id: 'cycle-lang',
+        label: 'Switch Reply Language',
+        subtitle: `Current: ${settings.language} → cycle EN / සිං / SL`,
+        group: 'Actions',
+        Icon: Languages,
+        onSelect: () => void handleCycleLanguage(),
+      },
+      {
+        id: 'cycle-accent',
+        label: 'Cycle Accent Glow',
+        subtitle: `Current: ${settings.accent} (Neon Cyan / Cyber Mint / Aurora)`,
+        group: 'Appearance',
+        Icon: Palette,
+        onSelect: () => {
+          const next =
+            ACCENT_CYCLE[(ACCENT_CYCLE.indexOf(settings.accent) + 1) % ACCENT_CYCLE.length] ??
+            'cyan';
+          void handleSaveSettings({ ...settings, accent: next });
+          notify('success', `Accent switched to ${next}`);
+        },
+      },
+      {
+        id: 'cycle-glass',
+        label: 'Cycle Glass Finish',
+        subtitle: `Current: ${settings.glassStyle} (Frosted / Crystal / Obsidian)`,
+        group: 'Appearance',
+        Icon: Sparkles,
+        onSelect: () => {
+          const next =
+            GLASS_CYCLE[
+              (GLASS_CYCLE.indexOf(settings.glassStyle) + 1) % GLASS_CYCLE.length
+            ] ?? 'frosted';
+          void handleSaveSettings({ ...settings, glassStyle: next });
+          notify('success', `Glass finish: ${next}`);
+        },
+      },
+      {
+        id: 'toggle-autospeak',
+        label: settings.autoSpeak ? 'Disable Auto-Read' : 'Enable Auto-Read',
+        subtitle: 'Automatically speak new AI replies aloud',
+        group: 'Voice',
+        Icon: Volume2,
+        onSelect: () => {
+          const next = !settings.autoSpeak;
+          void handleSaveSettings({ ...settings, autoSpeak: next });
+          if (!next) stopSpeaking();
+          notify('info', next ? 'Auto-read enabled.' : 'Auto-read disabled.');
+        },
+      },
+      {
+        id: 'clear-chat',
+        label: 'Clear Chat Conversation',
+        subtitle: 'Start fresh in the Chat tab',
+        group: 'Actions',
+        Icon: Trash2,
+        onSelect: () => {
+          handleClearChat();
+          notify('info', 'Chat cleared.');
+        },
+      },
+    ],
+    [handleClearChat, handleCycleLanguage, handleSaveSettings, notify, settings],
+  );
 
   const runChatRequest = async (
     prompt: string,
@@ -462,13 +597,6 @@ export default function App() {
     notify('info', 'Prompt deleted.');
   };
 
-  const handleClearChat = () => {
-    chatAbortRef.current?.abort();
-    setIsChatLoading(false);
-    setMessages([]);
-    void clearChatHistory();
-  };
-
   const handleAddStudioHistory = (item: StudioHistoryItem) => {
     void addStudioHistoryItem(item).then(setStudioHistory).catch(() => {});
     bumpStat('studio');
@@ -494,36 +622,55 @@ export default function App() {
 
   return (
     <div className="sidelens-shell flex h-screen w-full flex-col overflow-hidden text-slate-100">
-      {/* Header */}
-      <header className="shrink-0 border-b border-white/[0.08] bg-[#0B0F19]/82 px-3 pt-2.5 pb-2 backdrop-blur-xl">
+      {/* Ambient floating aurora orbs refracted through all glass surfaces */}
+      <div className="aurora-orb aurora-orb-1" aria-hidden="true" />
+      <div className="aurora-orb aurora-orb-2" aria-hidden="true" />
+      <div className="aurora-orb aurora-orb-3" aria-hidden="true" />
+      <div className="aurora-grid" aria-hidden="true" />
+
+      {/* Frosted Glass Header */}
+      <header className="glass-header shrink-0 px-3 pt-2.5 pb-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <img
-              src="/icon/48.png"
-              alt="SideLens AI"
-              className="h-7 w-7 shrink-0 rounded-lg shadow-[0_0_16px_rgba(var(--accent-a-rgb),0.3)]"
-            />
+            <div className="relative shrink-0">
+              <img
+                src="/icon/48.png"
+                alt="SideLens AI"
+                className="h-7 w-7 rounded-xl border border-white/20 shadow-[0_0_20px_rgba(var(--accent-a-rgb),0.36)]"
+              />
+            </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="accent-title-gradient truncate text-[14.5px] font-bold tracking-tight">
                   SideLens AI
                 </h1>
-                <span className="rounded border border-white/10 bg-white/[0.05] px-1 py-0.5 text-[8.5px] font-semibold text-slate-300">
+                <span className="rounded-md border border-white/15 bg-white/[0.08] px-1 py-0.5 text-[8.5px] font-semibold text-slate-200 backdrop-blur-md">
                   v1.0.0
                 </span>
               </div>
-              <p className="truncate text-[9.5px] leading-none text-slate-400">
+              <p className="truncate text-[9.5px] leading-none text-slate-300/75">
                 See, Translate & Polish
               </p>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
+            {/* Quick Command Palette button */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              title="Quick Commands (Ctrl+K)"
+              className="glass-chip inline-flex h-[22px] items-center gap-1 rounded-full px-1.5 text-[9.5px] font-semibold text-slate-200"
+            >
+              <Command className="h-2.5 w-2.5 accent-text" />
+              <span>K</span>
+            </button>
+
             <button
               type="button"
               onClick={() => void handleCycleLanguage()}
               title="Switch reply language (EN → සිං → SL)"
-              className="accent-pill-active inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold transition-transform active:scale-95"
+              className="accent-pill-active inline-flex h-[22px] items-center rounded-full border px-2 text-[10px] font-bold transition-transform active:scale-95"
             >
               <span>{LANGUAGE_SHORT_LABELS[settings.language]}</span>
             </button>
@@ -534,15 +681,15 @@ export default function App() {
               title={
                 hasApiKey ? `Ready (${settings.model})` : 'Configure Gemini API key'
               }
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+              className={`inline-flex h-[22px] items-center gap-1 rounded-full border px-2 text-[10px] font-semibold backdrop-blur-md transition-colors ${
                 hasApiKey
-                  ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
-                  : 'border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                  ? 'border-emerald-300/35 bg-emerald-400/15 text-emerald-100 hover:bg-emerald-400/25'
+                  : 'border-amber-300/40 bg-amber-400/15 text-amber-100 hover:bg-amber-400/25'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  hasApiKey ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+                  hasApiKey ? 'bg-emerald-300 shadow-[0_0_8px_#6ee7b7]' : 'bg-amber-300 animate-pulse'
                 }`}
               />
               <span>{settingsLoaded ? (hasApiKey ? 'Ready' : 'Key') : '...'}</span>
@@ -550,10 +697,10 @@ export default function App() {
           </div>
         </div>
 
-        {/* 4-Tab Navigation */}
+        {/* Frosted Segmented Navigation Rail */}
         <nav
           aria-label="SideLens AI Navigation"
-          className="mt-2.5 grid grid-cols-4 gap-1 rounded-xl border border-white/[0.08] bg-[#070A12]/75 p-1"
+          className="glass-rail mt-2.5 grid grid-cols-4 gap-1 rounded-2xl p-1"
         >
           {NAV_TABS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
@@ -562,15 +709,15 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] font-semibold tracking-tight transition-all duration-150 ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold tracking-tight transition-all duration-150 ${
                   active
                     ? 'accent-pill-active border'
-                    : 'border border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                    : 'border border-transparent text-slate-300/75 hover:bg-white/[0.06] hover:text-white'
                 }`}
               >
                 <Icon
                   className={`h-3.5 w-3.5 shrink-0 ${
-                    active ? 'accent-text' : 'text-slate-400'
+                    active ? 'accent-text' : 'text-slate-300/75'
                   }`}
                 />
                 <span className="whitespace-nowrap">{label}</span>
@@ -609,6 +756,8 @@ export default function App() {
               setActiveTab('polisher');
               notify('info', 'Loaded into Writing Studio.');
             }}
+            onJumpToVision={() => setActiveTab('vision')}
+            onJumpToStudio={() => setActiveTab('polisher')}
             onGoToSettings={() => setActiveTab('settings')}
             onNotify={notify}
           />
@@ -620,6 +769,7 @@ export default function App() {
             isSelectingArea={isSelectingArea}
             visionResult={visionResult}
             hasApiKey={hasApiKey}
+            settings={settings}
             onImageCaptured={setCapturedImage}
             onClearImage={() => setCapturedImage(null)}
             onSelectingChange={setIsSelectingArea}
@@ -640,6 +790,19 @@ export default function App() {
             onConsumePrefill={() => setStudioPrefill(null)}
             onAddHistory={handleAddStudioHistory}
             onClearHistory={handleClearStudioHistory}
+            onSendToChat={(text) => {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: createMessageId('u'),
+                  role: 'user',
+                  content: text,
+                  timestamp: Date.now(),
+                },
+              ]);
+              setActiveTab('chat');
+              void runChatRequest(text, messages, pageContext);
+            }}
             onGoToSettings={() => setActiveTab('settings')}
             onNotify={notify}
           />
@@ -656,8 +819,15 @@ export default function App() {
         )}
       </main>
 
-      {/* Global floating Voice Player Bar */}
+      {/* Global floating frosted Voice Player Bar */}
       <VoicePlayerBar />
+
+      {/* Ctrl+K Frosted Glass Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        commands={commandItems}
+        onClose={() => setPaletteOpen(false)}
+      />
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
