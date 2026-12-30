@@ -7,6 +7,8 @@ export type GeminiModelId =
 
 export type ThemeAccent = 'cyan' | 'emerald' | 'violet';
 
+export type GlassStyle = 'obsidian' | 'frosted' | 'crystal';
+
 export type TextDensity = 'compact' | 'comfortable' | 'spacious';
 
 export type MicLanguage = 'en-US' | 'si-LK';
@@ -131,6 +133,7 @@ export interface AppSettings {
   language: LanguageOption;
   model: GeminiModelId;
   accent: ThemeAccent;
+  glassStyle: GlassStyle;
   density: TextDensity;
   /** Preferred speechSynthesis voice URI / name (empty = auto) */
   voiceName: string;
@@ -305,6 +308,7 @@ export const STORAGE_KEYS = {
   LANGUAGE: 'default_language',
   MODEL: 'gemini_model',
   ACCENT: 'ui_accent',
+  GLASS_STYLE: 'ui_glass_style',
   DENSITY: 'ui_density',
   VOICE_NAME: 'voice_name',
   SPEECH_RATE: 'speech_rate',
