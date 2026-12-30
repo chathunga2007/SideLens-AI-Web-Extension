@@ -7,6 +7,7 @@ import {
   KeyRound,
   Languages,
   Loader2,
+  MessageSquare,
   Reply,
   RotateCcw,
   Sparkles,
@@ -51,6 +52,7 @@ interface PolisherTabProps {
   onConsumePrefill: () => void;
   onAddHistory: (item: StudioHistoryItem) => void;
   onClearHistory: () => void;
+  onSendToChat: (text: string) => void;
   onGoToSettings: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -149,6 +151,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
   onConsumePrefill,
   onAddHistory,
   onClearHistory,
+  onSendToChat,
   onGoToSettings,
   onNotify,
 }) => {
@@ -433,7 +436,7 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
       )}
 
       {/* 3-Mode Studio Switcher */}
-      <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-[#070A12]/80 p-1">
+      <div className="glass-rail grid grid-cols-3 gap-1 rounded-2xl p-1">
         {STUDIO_MODES.map(({ id, label, Icon }) => {
           const active = mode === id;
           return (
@@ -851,12 +854,20 @@ export const PolisherTab: React.FC<PolisherTabProps> = ({
               variant="prominent"
               className="flex-1"
             />
+            <button
+              type="button"
+              onClick={() => onSendToChat(output)}
+              title="Ask Chat about this result"
+              className="glass-chip inline-flex items-center justify-center rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-100"
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+            </button>
             {mode === 'translate' && (
               <button
                 type="button"
                 onClick={handleSwapLanguages}
                 title="Send output back to input & swap"
-                className="inline-flex items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/25 hover:bg-white/[0.08]"
+                className="glass-chip inline-flex items-center justify-center rounded-lg px-2.5 py-2 text-xs font-semibold text-slate-100"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" />
               </button>
