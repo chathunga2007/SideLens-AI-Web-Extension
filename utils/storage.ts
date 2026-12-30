@@ -4,6 +4,7 @@ import {
   type ChatMessage,
   type ContextMenuAction,
   type GeminiModelId,
+  type GlassStyle,
   type LanguageOption,
   type MicLanguage,
   type PendingCapturePayload,
@@ -31,6 +32,12 @@ const VALID_ACCENTS: ReadonlySet<ThemeAccent> = new Set([
   'cyan',
   'emerald',
   'violet',
+]);
+
+const VALID_GLASS_STYLES: ReadonlySet<GlassStyle> = new Set([
+  'obsidian',
+  'frosted',
+  'crystal',
 ]);
 
 const VALID_DENSITIES: ReadonlySet<TextDensity> = new Set([
@@ -74,6 +81,13 @@ function normalizeAccent(value: unknown): ThemeAccent {
   return 'cyan';
 }
 
+function normalizeGlassStyle(value: unknown): GlassStyle {
+  if (typeof value === 'string' && VALID_GLASS_STYLES.has(value as GlassStyle)) {
+    return value as GlassStyle;
+  }
+  return 'frosted';
+}
+
 function normalizeDensity(value: unknown): TextDensity {
   if (typeof value === 'string' && VALID_DENSITIES.has(value as TextDensity)) {
     return value as TextDensity;
@@ -111,6 +125,7 @@ export async function getSettings(): Promise<AppSettings> {
     STORAGE_KEYS.LANGUAGE,
     STORAGE_KEYS.MODEL,
     STORAGE_KEYS.ACCENT,
+    STORAGE_KEYS.GLASS_STYLE,
     STORAGE_KEYS.DENSITY,
     STORAGE_KEYS.VOICE_NAME,
     STORAGE_KEYS.SPEECH_RATE,
@@ -124,6 +139,7 @@ export async function getSettings(): Promise<AppSettings> {
     language: normalizeLanguage(result[STORAGE_KEYS.LANGUAGE]),
     model: normalizeModel(result[STORAGE_KEYS.MODEL]),
     accent: normalizeAccent(result[STORAGE_KEYS.ACCENT]),
+    glassStyle: normalizeGlassStyle(result[STORAGE_KEYS.GLASS_STYLE]),
     density: normalizeDensity(result[STORAGE_KEYS.DENSITY]),
     voiceName: typeof rawVoice === 'string' ? rawVoice : '',
     speechRate: normalizeSpeechRate(result[STORAGE_KEYS.SPEECH_RATE]),
@@ -138,6 +154,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     [STORAGE_KEYS.LANGUAGE]: settings.language,
     [STORAGE_KEYS.MODEL]: settings.model,
     [STORAGE_KEYS.ACCENT]: settings.accent,
+    [STORAGE_KEYS.GLASS_STYLE]: settings.glassStyle,
     [STORAGE_KEYS.DENSITY]: settings.density,
     [STORAGE_KEYS.VOICE_NAME]: settings.voiceName,
     [STORAGE_KEYS.SPEECH_RATE]: normalizeSpeechRate(settings.speechRate),
@@ -318,6 +335,9 @@ export function subscribeToSettings(
     }
     if (STORAGE_KEYS.ACCENT in changes) {
       update.accent = normalizeAccent(changes[STORAGE_KEYS.ACCENT]?.newValue);
+    }
+    if (STORAGE_KEYS.GLASS_STYLE in changes) {
+      update.glassStyle = normalizeGlassStyle(changes[STORAGE_KEYS.GLASS_STYLE]?.newValue);
     }
     if (STORAGE_KEYS.DENSITY in changes) {
       update.density = normalizeDensity(changes[STORAGE_KEYS.DENSITY]?.newValue);
