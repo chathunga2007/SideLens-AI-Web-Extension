@@ -25,7 +25,7 @@ export const VoicePlayerBar: React.FC = () => {
   const isPaused = speech.status === 'paused';
 
   return (
-    <div className="shrink-0 border-t border-white/[0.08] bg-[#070B14]/95 px-3 py-1.5 backdrop-blur-md animate-fade-up">
+    <div className="glass-dock shrink-0 px-3 py-1.5 animate-fade-up">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <div className="accent-pill-active flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border">
