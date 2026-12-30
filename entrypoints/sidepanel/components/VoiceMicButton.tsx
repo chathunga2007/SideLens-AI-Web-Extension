@@ -3,6 +3,8 @@ import { Mic, MicOff } from 'lucide-react';
 import {
   canUseVoiceInput,
   createVoiceInput,
+  getMicPermissionState,
+  openMicPermissionPage,
   type VoiceInputController,
 } from '../../../utils/voiceInput';
 import type { MicLanguage } from '../../../utils/types';
@@ -39,9 +41,31 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
 
   if (!canUseVoiceInput()) return null;
 
-  const handleToggle = () => {
+  const launchPermissionSetup = () => {
+    openMicPermissionPage()
+      .then(() => {
+        callbacksRef.current.onError(
+          'Opened mic setup tab — click Allow to enable voice dictation, then try again.',
+        );
+      })
+      .catch(() => {
+        callbacksRef.current.onError(
+          'Microphone access blocked. Allow microphone permission in browser site settings.',
+        );
+      });
+  };
+
+  const handleToggle = async () => {
     if (listening) {
       controllerRef.current?.stop();
+      return;
+    }
+
+    // Side panels cannot show Chrome/Brave's native mic prompt directly.
+    // Open the dedicated setup tab whenever permission isn't granted yet.
+    const permState = await getMicPermissionState();
+    if (permState === 'prompt' || permState === 'denied') {
+      launchPermissionSetup();
       return;
     }
 
@@ -50,6 +74,7 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
       onFinalText: (text) => callbacksRef.current.onTranscript(text),
       onInterimText: (text) => callbacksRef.current.onInterim?.(text),
       onError: (msg) => callbacksRef.current.onError(msg),
+      onPermissionNeeded: launchPermissionSetup,
       onStateChange: (active) => setListening(active),
     });
 
@@ -68,7 +93,7 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
   return (
     <button
       type="button"
-      onClick={handleToggle}
+      onClick={() => void handleToggle()}
       title={
         listening
           ? 'Stop voice input'
